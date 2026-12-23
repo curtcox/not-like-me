@@ -1,6 +1,6 @@
-import type { AttemptReceipt, CurrentSummary, HistoryEntry, RecentEntry, Summary, Withdrawal } from "./types.js";
+import type { CurrentSummary, HistoryEntry, Summary, Withdrawal } from "./types.js";
 import {
-  BASELINE_DAYS, check, DAILY_SAMPLES, DAY, matchesWithdrawal, RECENT_DAYS, RECENT_LIMIT,
+  BASELINE_DAYS, check, DAY, matchesWithdrawal, RECENT_DAYS, RECENT_LIMIT,
   utcDay, WITHDRAWAL_LIMIT,
 } from "./validation.js";
 import type { PreparedEvent, PreparedInput } from "./validation.js";
@@ -45,13 +45,15 @@ export function currentHistory(summary: Summary | undefined, time: number): Curr
   const filtered = summary !== undefined && summary.version !== 1 && summary.version !== 2;
   const withdrawnIds = filtered ? summary.withdrawnIds
     : rememberIds(undefined, withdrawals.flatMap(entry => "id" in entry ? [entry.id] : []));
+  const recent = summary?.version === 6 ? summary.recent.map(({ baselineConfirmed: _confirmation, ...entry }) => entry)
+    : summary?.recent ?? [];
   return {
-    version: 6,
+    version: 7,
     generation: activeGeneration(summary),
     attemptThrough: attemptWatermark(summary),
     through,
     baseline: summary?.baseline.filter(entry => utcDay(through) - utcDay(entry.time) < BASELINE_DAYS) ?? [],
-    recent: summary?.recent.filter(entry => through - entry.time <= RECENT_DAYS * DAY) ?? [],
+    recent: recent.filter(entry => through - entry.time <= RECENT_DAYS * DAY),
     withdrawals: withdrawals.filter(withdrawal =>
       "id" in withdrawal ? utcDay(through) - utcDay(withdrawal.at) < BASELINE_DAYS : withdrawal.at === through),
     ...(withdrawnIds !== undefined ? { withdrawnIds } : {}),
@@ -89,8 +91,7 @@ export function withdrawAttempt(summary: CurrentSummary, event: PreparedEvent): 
   const original = entries.find(entry => entry.attempt?.sequence === receipt.sequence);
   if (original !== undefined) {
     check(original.attempt?.generation === receipt.generation && original.attempt.id === receipt.id, "dispute attempt receipt");
-    const { baselineConfirmed: _confirmed, ...recorded }: RecentEntry = original;
-    return withdraw(summary, { ...recorded, outcome: "disputed" });
+    return withdraw(summary, { ...original, outcome: "disputed" });
   }
   if (receipt.id === undefined || entries.some(entry => entry.attempt !== undefined
       && (entry.generation ?? 0) === receipt.generation && entry.id === receipt.id)) return summary;
@@ -144,24 +145,4 @@ export function recordAttempt(summary: CurrentSummary, event: HistoryEntry): Cur
     ...(dropped !== undefined && summary.through - dropped.time <= DAY
       ? { recentTruncatedThrough: dropped.time } : {}),
   };
-}
-
-export function admitConfirmedAttempt(summary: CurrentSummary, receipt: AttemptReceipt): CurrentSummary {
-  if (receipt.generation !== summary.generation) return summary;
-  const index = summary.recent.findIndex(entry => entry.attempt?.sequence === receipt.sequence
-    && entry.attempt.generation === receipt.generation && entry.attempt.id === receipt.id);
-  const matched = summary.recent[index];
-  if (matched?.outcome !== "accepted" || matched.baselineConfirmed) return summary;
-
-  const recent = summary.recent.slice();
-  recent[index] = { ...matched, baselineConfirmed: true };
-  const day = utcDay(matched.time);
-  const dailySamples = summary.baseline.filter(entry => utcDay(entry.time) === day).length;
-  const nearby = summary.baseline.some(entry => entry.action === matched.action && Math.abs(matched.time - entry.time) < DAY);
-  if (dailySamples >= DAILY_SAMPLES || nearby) return { ...summary, recent };
-
-  const { baselineConfirmed: _flag, ...sample } = matched;
-  const baseline = [...summary.baseline, sample].sort((left, right) => left.time - right.time
-    || (left.attempt?.sequence ?? 0) - (right.attempt?.sequence ?? 0));
-  return { ...summary, baseline, recent };
 }

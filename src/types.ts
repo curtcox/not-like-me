@@ -48,7 +48,7 @@ export interface HistoryEntry {
 }
 
 export interface RecentEntry extends HistoryEntry {
-  /** Independently confirmed as eligible evidence for later assessments. */
+  /** Historical version 6 flag. Current scoring ignores it. */
   readonly baselineConfirmed?: true;
 }
 
@@ -102,13 +102,18 @@ export interface SequencedSummary extends SequencedWithdrawalHistory {
   readonly version: 5;
 }
 
-export interface CurrentSummary extends SequencedWithdrawalHistory {
+export interface ConfirmationSummary extends SequencedWithdrawalHistory {
   readonly version: 6;
   readonly recent: readonly RecentEntry[];
 }
 
+export interface CurrentSummary extends SequencedWithdrawalHistory {
+  readonly version: 7;
+}
+
 /** Versioned JSON data owned by the caller. Pass it back without editing its fields. */
-export type Summary = LegacySummary | PreviousSummary | FilteredSummary | GenerationalSummary | SequencedSummary | CurrentSummary;
+export type Summary = LegacySummary | PreviousSummary | FilteredSummary | GenerationalSummary | SequencedSummary
+  | ConfirmationSummary | CurrentSummary;
 
 export interface WithdrawalFilterStatus {
   readonly generation: number;

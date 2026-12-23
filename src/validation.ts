@@ -208,7 +208,7 @@ function validateWithdrawals(summary: Exclude<Summary, { version: 1 }>, generati
 export function validateSummary(summary: Summary | undefined): void {
   if (summary === undefined) return;
   record(summary as unknown, "summary");
-  check([1, 2, 3, 4, 5, 6].includes(summary.version), "summary version");
+  check([1, 2, 3, 4, 5, 6, 7].includes(summary.version), "summary version");
   const commonFields = ["version", "through", "baseline", "recent"];
   if (summary.version !== 1) commonFields.push("withdrawals", "recentTruncatedThrough");
   if (summary.version >= 3) commonFields.push("withdrawnIds", "anonymousWithdrawalOverflow");

@@ -50,3 +50,9 @@
 - [x] Reproduce learning from a retry with both values reissued ^confirmation-review
 - [x] Separate attempt intake from baseline confirmation ^confirmation-fix after:confirmation-review
 - [x] Verify the regressions and push to main ^confirmation-delivery after:confirmation-fix
+
+## Mistaken authoritative confirmations
+
+- [x] Reproduce learning when the operation record also confirms the stale retry ^misconfirmation-review
+- [x] Disable baseline additions through intake, confirmation, and replay ^misconfirmation-fix after:misconfirmation-review
+- [x] Verify regressions and push to main ^misconfirmation-delivery after:misconfirmation-fix

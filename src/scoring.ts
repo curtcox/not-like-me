@@ -101,13 +101,10 @@ export function score(
   if (hourlyAttempts >= expected.rateLimit) add("unusual_rate", `${hourlyAttempts} attempts for this action within one hour.`);
   if (burstAttempts >= expected.burstLimit) add("burst", `${burstAttempts} attempts for this action within five minutes.`);
 
-  const lastUse = Math.max(
-    actionSamples.at(-1)?.time ?? -Infinity,
-    recentAction.filter(entry => entry.baselineConfirmed).at(-1)?.time ?? -Infinity,
-  );
+  const lastUse = actionSamples.at(-1)?.time ?? -Infinity;
   const gap = event.time - lastUse;
   if (Number.isFinite(lastUse) && gap > expected.gapDays * DAY) {
-    add("long_gap", `${Math.floor(gap / DAY)} full days since the last retained confirmed use of this action.`);
+    add("long_gap", `${Math.floor(gap / DAY)} full days since the last use of this action in the retained baseline.`);
   }
   const refusals = recent.filter(entry => entry.outcome === "refused" && event.time - entry.time <= DAY).length;
   if (refusals >= expected.refusalLimit) add("recent_refusals", `${refusals} refusals in the prior 24 hours.`);

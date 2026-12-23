@@ -9,7 +9,7 @@ The TypeScript library ships as ES modules for Node, Cloudflare Workers, and mod
 Clone the repository, run `npm ci` and `npm run build`, then depend on the checkout with a local file dependency or import the compiled modules. Browser code without a bundler can import `dist/index.js` over HTTP alongside the other emitted modules. The package is private to prevent accidental npm publication.
 
 ```ts
-import { assess, confirmBaseline, summarize } from "not-like-me";
+import { assess, summarize } from "not-like-me";
 import type { Event, Level, Policy } from "not-like-me";
 
 const earlier = {
@@ -23,9 +23,7 @@ const earlier = {
   place: "region-indigo",
   outcome: "accepted",
 } satisfies Event;
-const observed = summarize(undefined, earlier);
-// The authoritative operation log independently confirmed this original attempt.
-const summary = confirmBaseline(observed, earlier.attempt);
+const summary = summarize(undefined, earlier);
 
 const attempt: Event = {
   ...earlier,
@@ -54,7 +52,7 @@ try {
 // Add the application's verification for level alongside its existing checks.
 ```
 
-Assess before recording the attempt. The candidate's accepted or refused outcome has no effect on its score. Once the actual outcome is known, use `summarize(summary, { ...attempt, outcome })` and persist the returned summary. Intake contributes to recent risk signals. Baseline learning requires a separate call to `confirmBaseline`. Keep one summary per user and serialize updates for that user. A fresh user starts with `undefined`. Pass new attempts in increasing receipt sequence and chronological timestamp order. Dispute markers may refer back to an earlier attempt.
+Assess before recording the attempt. The candidate's accepted or refused outcome has no effect on its score. Once the actual outcome is known, use `summarize(summary, { ...attempt, outcome })` and persist the returned summary. Intake records recent risk evidence. Keep one summary per user and serialize updates for that user. A fresh user starts with `undefined`. Pass new attempts in increasing receipt sequence and chronological timestamp order. Dispute markers may refer back to an earlier attempt.
 
 ### Attempt receipts
 
@@ -62,11 +60,11 @@ At actual origination, record an `attempt` receipt in the application's trusted 
 
 The library compares the event identity with the receipt and remembers the highest consumed sequence in `summary.attemptThrough`. An identity mismatch yields `unverified_attempt`. A receipt at or below the watermark adds no new attempt evidence, even after the original row or withdrawal disappears. A dispute with a receipt can withdraw its original row even if the event identity was reissued.
 
-### Confirming baseline evidence
+### Baseline retention
 
-Call `confirmBaseline(summary, attemptReceipt)` only when an authoritative operation record independently verifies the original accepted attempt. For example, a deduplicated completion log can confirm the original receipt after a successful operation. Keep this check separate from the request path that issues event identities and receipts. A retry that gets both values reissued can enter the recent risk ledger, but intake alone cannot teach the baseline or clear a long-gap signal. If the independent source also confirms a duplicate as a genuinely new operation, the library has no evidence that distinguishes it from one.
+If a retry receives a new identity and receipt and the operation record confirms it as new, the inputs are identical to those of a new operation. The library disables baseline additions for all inputs. It scores against samples retained in an existing summary, and those samples can expire or be withdrawn. Recent attempts and confirmation records cannot refresh the last-use time for the long-gap signal.
 
-Confirmation is idempotent. It applies only to a matching accepted receipt still present in the current generation's recent ledger. Confirm promptly while it is retained. Refused, withdrawn, evicted, and retired attempts cannot be confirmed. Confirmations use the original observation time and preserve the daily and rolling sample limits.
+A fresh summary has no baseline. It stays at `unusual` with `not enough history`, even after recording attempts or replaying confirmation records. An existing summary returns to the same cold-start behavior once its retained baseline falls below the policy's history minimum.
 
 ## Public API
 
@@ -74,7 +72,7 @@ Confirmation is idempotent. It applies only to a matching accepted receipt still
 | --- | --- |
 | `createEventIdentity(generation, id)` | Encodes a generation and stable ID. Create once when the event originates and persist the result. |
 | `summarize(summary, event)` | A new, bounded summary with the recent attempt recorded or disputed evidence withdrawn. |
-| `confirmBaseline(summary, attemptReceipt)` | Records independent confirmation of a retained accepted attempt and admits it to the baseline if the sampling rules allow. |
+| `confirmBaseline(summary, attemptReceipt)` | Deprecated compatibility function. Validates inputs and upgrades the summary without adding baseline evidence. |
 | `assess(event, summary, policy, extraSignals?)` | `{ level, reasons }`, with level `ordinary`, `unusual`, or `alarming`. A disputed candidate is always `unusual`. |
 | `removeDisputed(summary, event)` | A new summary with matching evidence withdrawn. Supports older disputed events without moving the timestamp watermark. |
 | `advanceAttemptWatermark(summary, sequence)` | Migrates a legacy summary or raises the receipt watermark using a sequence from the application's attempt log. |
@@ -84,7 +82,7 @@ Confirmation is idempotent. It applies only to a matching accepted receipt still
 
 Use `{}` for the default policy. Events require `action`, `time` (integer Unix milliseconds), `timeZone` (IANA name such as `UTC`), and `outcome` (`accepted`, `refused`, or `disputed`). Recording and replay also require the original `attempt` receipt. Optional fields include `target`, `deviceId`, `place` (a coarse region label), `eventIdentity`, and up to 32 `tags`. Generation-zero events can still use a legacy `id` or omit the ID. Categorical fields are case-sensitive tokens of 1–128 ASCII letters, digits, or characters from `:_./=+-`. Use opaque or caller-hashed identifiers for private values. Coordinates and free text have no fields in the summary. Tags and raw zone names are discarded.
 
-**Bad input or a corrupt summary throws. Callers must treat an error as `unusual` and add that level's verification.** Store the summary as JSON and pass it back without editing it. Versions 1–5 remain readable. Writes emit version 6 and preserve the existing baseline and withdrawal state. Before mutating a version 1–4 summary, call `advanceAttemptWatermark(summary, sequence)` with the highest sequence already issued for that user at cutover. Applications introducing receipts at cutover can start at zero and issue receipts only for genuinely new attempts. Older baseline evidence carries forward as recorded. Rebuild with independent confirmations if that evidence needs to be reverified.
+**Bad input or a corrupt summary throws. Callers must treat an error as `unusual` and add that level's verification.** Store the summary as JSON and pass it back without editing it. Versions 1–6 remain readable. Writes emit version 7. Version 6 confirmation flags are discarded, while existing baseline samples carry forward as recorded. Use `removeDisputed` to withdraw known affected samples. Before mutating a version 1–4 summary, call `advanceAttemptWatermark(summary, sequence)` with the highest sequence already issued for that user at cutover. Applications introducing receipts at cutover can start at zero and issue receipts only for genuinely new attempts.
 
 Give events unique IDs within each user's history and reuse the same ID for retries. A retry of a retained ID adds no evidence. Withdrawal removes all rows matching the ID. Without an ID, withdrawal removes every retained ID-less row matching the timestamp, action, target, device, place, and derived local hour and weekday. To withdraw an older event, pass the original event to `removeDisputed` or pass it with `outcome: "disputed"` to `summarize`. Either form preserves the existing timestamp watermark for an older event.
 
@@ -94,13 +92,13 @@ Exact ID-less withdrawal records expire when the watermark advances because atte
 
 ### Recovering from a full filter
 
-Monitor `withdrawalFilterStatus(summary)` and use `rotateWithdrawalGeneration(summary)` to start a fresh filter before false positives interfere with learning. Rotation preserves the accepted baseline, recent attempts, and timestamp watermark. It retires every earlier generation, so even an accepted, previously unseen retry from a retired generation receives `unusual` with `retired_event_generation` and adds no evidence. An older dispute can still remove retained evidence from its own generation. An origin ahead of the active generation throws.
+Monitor `withdrawalFilterStatus(summary)` and use `rotateWithdrawalGeneration(summary)` to start a fresh filter before false positives interfere with recording recent attempts. Rotation preserves the retained baseline, recent attempts, and timestamp watermark. It retires every earlier generation, so even an accepted, previously unseen retry from a retired generation receives `unusual` with `retired_event_generation` and adds no evidence. An older dispute can still remove retained evidence from its own generation. An origin ahead of the active generation throws.
 
 On a newly originated attempt, assign a unique opaque ID and persist `eventIdentity: createEventIdentity(summary.generation, "event-amber")`. Use trusted application data and serialize assignment with rotation. Copy the persisted identity unchanged for retries and disputes. The embedded ID and generation take precedence over the legacy `id`, `generation`, and `originGeneration` fields. The encoding binds the two values and relies on the application to protect the identity from replacement. Generating a new identity for a stale retry makes it appear to be a different event.
 
-A bound identity is required to learn in a positive generation. A positive legacy stamp in either `generation` or `originGeneration` alone yields `unusual` with `unverified_event_generation` and adds no evidence. Migrate legacy positive-generation records using their original persisted ID and generation. An older event that was stored before receipts can still be withdrawn with `removeDisputed` if its original identity or ID-less fields match retained legacy evidence.
+A bound identity is required to record an attempt in a positive generation. A positive legacy stamp in either `generation` or `originGeneration` alone yields `unusual` with `unverified_event_generation` and adds no evidence. Migrate legacy positive-generation records using their original persisted ID and generation. An older event that was stored before receipts can still be withdrawn with `removeDisputed` if its original identity or ID-less fields match retained legacy evidence.
 
-Use `replay` to tune expectations before enforcement. Include `{ type: "rotate_withdrawal_generation" }` at each recorded rotation and `{ type: "confirm_baseline", attempt: originalReceipt }` when an independent confirmation arrives. Pass both in processing order. Refused attempts are evaluated and recorded as risk evidence. Confirmation, dispute, and rotation markers update the summary without incrementing counts. Replay skips retained-ID copies, suppressed attempts, and retired or unverified retries. Withdrawal affects subsequent assessments, so a later marker leaves earlier tally entries intact. For a replay that excludes affected attempts from the outset, pass the corrected history.
+`replay` starts with an empty baseline and counts assessments in processing order. Include `{ type: "rotate_withdrawal_generation" }` at each recorded rotation. Legacy `confirm_baseline` markers are validated and ignored. Disputes and rotations do not increment counts. Replay skips retained-ID copies, suppressed attempts, and retired or unverified retries. A later dispute leaves earlier tally entries intact. Pass corrected history when you need to exclude affected attempts from those tallies.
 
 ## Scoring and policy
 
@@ -114,7 +112,7 @@ The rules look for first appearances of an action, target, device, or place and 
 | `unusualThreshold`, `alarmingThreshold` | 3 and 10, compared inclusively against the sum of reason weights |
 | `minTimeSamples`, `hourTolerance`, `minTimeShare` | At least 4 samples of this action before testing local time. A share below 10% within one hour on the circular clock or on the same weekday triggers the corresponding reason. |
 | `rateLimit`, `burstLimit` | At least 8 attempts of the same action in one hour or 4 in five minutes, counting the candidate |
-| `gapDays` | More than 30 elapsed days from the latest retained accepted use of the same action |
+| `gapDays` | More than 30 elapsed days from the latest retained baseline sample for the same action |
 | `refusalLimit` | At least 2 refusals across actions in the previous 24 hours |
 | `sensitive` | False. If enabled, add scrutiny when a supplied device has no accepted baseline sample older than 7 elapsed days. |
 | `weights` | Override individual reason weights by code. A zero weight disables the rule. |
@@ -127,7 +125,7 @@ Callers can pass up to 64 extra signals with unique `extra:`-prefixed codes, des
 
 An attacker who imitates established behaviour may receive an `ordinary` result. Coercion during normal hours may also look ordinary. The library sees the event attributes the app supplies. It cannot verify device ownership, establish the authenticity of an identifier or coarse place, or determine who is acting. Use app-controlled timestamps, outcomes, and per-user summary storage. Structural validation detects malformed summaries. A plausible forged summary requires protection at the storage boundary.
 
-Sampling limits how much a burst can teach. A single accepted sample can establish that an action or identifier was seen. Sustained accepted activity can still train the baseline. A flood can crowd out older attempts or exhaust that day's sample slots. When attempts are evicted, the library can flag missing evidence, and specific rate or refusal reasons may disappear. Bounded retention also means legitimate patterns can be forgotten, and a long gap can leave so little history that only the cold-start rule fires.
+A flood can crowd out older recent attempts. When attempts are evicted, the library can flag missing evidence, and specific rate or refusal reasons may disappear. Baseline age limits can eventually leave only the cold-start rule. The library cannot retroactively identify a stale retry already present in a legacy baseline if its recorded evidence matched that of a genuine operation.
 
 ## Development
 

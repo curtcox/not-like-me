@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  advanceAttemptWatermark, assess, confirmBaseline, createEventIdentity, removeDisputed, replay as replayRaw,
-  rotateWithdrawalGeneration, summarize as recordAttempt, withdrawalFilterStatus,
+  advanceAttemptWatermark, assess, confirmBaseline, createEventIdentity, removeDisputed, replay,
+  rotateWithdrawalGeneration, summarize, withdrawalFilterStatus,
 } from "not-like-me";
 
 const MINUTE = 60_000;
@@ -31,23 +31,18 @@ function event(time, overrides = {}) {
   };
 }
 
-// Fixtures with trusted accepted outcomes model both intake and the independent operation log.
-function summarize(summary, event) {
-  const recorded = recordAttempt(summary, event);
-  return event.outcome === "accepted" && event.attempt ? confirmBaseline(recorded, event.attempt) : recorded;
+// Construct a snapshot with an already-existing baseline for scoring and withdrawal fixtures.
+function seedPriorSample(summary, original) {
+  const recorded = summarize(summary, original);
+  return { ...recorded, baseline: [...recorded.baseline, recorded.recent.at(-1)] };
 }
 
-function replay(events, policy) {
-  return replayRaw(events.flatMap(event => event?.outcome === "accepted" && event.attempt
-    ? [event, { type: "confirm_baseline", attempt: event.attempt }] : [event]), policy);
-}
-
-function learn(events, initial) {
+function recordEvents(events, initial) {
   return events.reduce(summarize, initial);
 }
 
 function regularHistory() {
-  return learn(Array.from({ length: 5 }, (_, day) => event(START + day * DAY)));
+  return Array.from({ length: 5 }, (_, day) => event(START + day * DAY)).reduce(seedPriorSample, undefined);
 }
 
 function codes(result) {
@@ -66,7 +61,7 @@ test("cold history is unusual even with refusals or a high external score", () =
     reasons: [{ code: "not_enough_history", text: "not enough history", weight: 0 }],
   };
   assert.deepEqual(assess(candidate, undefined, {}, score), expected);
-  const summary = learn([
+  const summary = recordEvents([
     event(START, { outcome: "refused" }),
     event(START + DAY, { outcome: "refused" }),
     event(START + 2 * DAY),
@@ -114,7 +109,7 @@ test("local hours wrap at midnight and local weekdays are scored independently",
 test("spring DST jumps in local time while a four-minute elapsed interval still counts as a burst", () => {
   const before = event(Date.parse("2026-03-08T06:58:00Z"), { timeZone: "America/New_York" });
   const after = event(Date.parse("2026-03-08T07:02:00Z"), { timeZone: "America/New_York" });
-  const summary = summarize(undefined, before);
+  const summary = seedPriorSample(undefined, before);
   assert.equal(summary.baseline[0].hour, 1);
   assert.equal(summarize(summary, after).recent.at(-1).hour, 3);
   const result = assess(after, summary, { minHistoryDays: 1, burstLimit: 2, minTimeSamples: 1, hourTolerance: 2 });
@@ -124,7 +119,7 @@ test("spring DST jumps in local time while a four-minute elapsed interval still 
 test("fall DST repeats a local hour without creating rate or burst evidence", () => {
   const before = event(Date.parse("2026-11-01T05:01:00Z"), { timeZone: "America/New_York" });
   const after = event(Date.parse("2026-11-01T06:02:00Z"), { timeZone: "America/New_York" });
-  const summary = summarize(undefined, before);
+  const summary = seedPriorSample(undefined, before);
   assert.equal(summary.baseline[0].hour, 1);
   assert.equal(summarize(summary, after).recent.at(-1).hour, 1);
   const result = assess(after, summary, { minHistoryDays: 1, rateLimit: 2, burstLimit: 2, minTimeSamples: 1 });
@@ -135,7 +130,7 @@ test("rate, burst, recent refusals, and gaps use elapsed time and accepted-use h
   const prior = regularHistory();
   const time = START + 39 * DAY;
   const candidate = event(time);
-  const summary = learn([
+  const summary = recordEvents([
     event(time - 40 * MINUTE, { outcome: "refused" }),
     event(time - 10 * MINUTE, { outcome: "refused" }),
     event(time - 4 * MINUTE, { outcome: "refused" }),
@@ -147,10 +142,10 @@ test("rate, burst, recent refusals, and gaps use elapsed time and accepted-use h
   assert.equal(result.level, "alarming");
 });
 
-test("a new device still raises scrutiny after its first accepted use", () => {
+test("a device with only a recent retained baseline sample still raises scrutiny", () => {
   const time = START + 12 * DAY;
   const fresh = event(time, { deviceId: "device-tulip" });
-  const summary = summarize(regularHistory(), fresh);
+  const summary = seedPriorSample(regularHistory(), fresh);
   const policy = { actions: { [DELETE]: { sensitive: true } } };
   const candidate = event(time + HOUR, { action: DELETE, deviceId: fresh.deviceId });
   const immediate = codes(assess(candidate, summary, policy));
@@ -164,7 +159,7 @@ test("refused and disputed events cannot make a new device or hour familiar", ()
   const initial = regularHistory();
   const time = START + 8 * DAY + 7 * HOUR;
   const unfamiliar = { deviceId: "device-daisy", target: "report-copper" };
-  const summary = learn([
+  const summary = recordEvents([
     event(time, { ...unfamiliar, outcome: "refused" }),
     event(time + MINUTE, { ...unfamiliar, outcome: "refused" }),
     event(time + 2 * MINUTE, { ...unfamiliar, outcome: "disputed" }),
@@ -176,27 +171,28 @@ test("refused and disputed events cannot make a new device or hour familiar", ()
   }
 });
 
-test("an accepted burst spanning midnight adds one action sample and cannot fill the baseline", () => {
+test("an accepted burst spanning midnight contributes risk without changing the baseline", () => {
   const initial = regularHistory();
   const time = Date.parse("2026-01-12T23:59:00Z");
   const burst = Array.from({ length: 200 }, (_, step) => event(time + step * 1_000));
-  const summary = learn(burst, initial);
-  assert.equal(summary.baseline.length, initial.baseline.length + 1);
-  assert.deepEqual(summary.baseline.slice(0, -1), initial.baseline);
+  const summary = recordEvents(burst, initial);
+  assert.deepEqual(summary.baseline, initial.baseline);
   assert.equal(summary.recent.length, 128);
   assert.equal(assess(event(time + 201_000), summary, {}).level, "unusual");
   assert.ok(codes(assess(event(time + 201_000), summary, {})).includes("burst"));
 });
 
-test("bounded summaries enforce the daily cap and expire history at assessment time", () => {
+test("retained snapshots enforce the daily cap and expire at assessment time", () => {
   const events = Array.from({ length: 20 }, (_, index) => event(START, { action: `example:action:${index}` }));
-  const summary = learn(events);
+  const observed = recordEvents(events);
+  const summary = { ...observed, baseline: observed.recent.slice(0, 16) };
+  assert.throws(() => assess(event(START + DAY), { ...summary, baseline: observed.recent }, {}), /daily sample count/);
   assert.equal(summary.baseline.length, 16);
   assert.equal(summary.recent.length, 20);
   const future = event(START + 60 * DAY);
   assert.deepEqual(codes(assess(future, summary, { minHistoryDays: 1 })), ["not_enough_history"]);
   const updated = summarize(summary, future);
-  assert.equal(updated.baseline.length, 1);
+  assert.equal(updated.baseline.length, 0);
   assert.equal(updated.recent.length, 1);
 });
 
@@ -204,7 +200,7 @@ test("withdrawal removes evidence from both stores without retaining tags or mut
   const time = START + 7 * DAY;
   const initial = regularHistory();
   const disputed = Object.freeze(event(time, { id: "event-ivy", deviceId: "device-ivy", tags: Object.freeze(["fixture"]) }));
-  const summary = summarize(initial, disputed);
+  const summary = seedPriorSample(initial, disputed);
   assert.equal(summary.baseline.at(-1).tags, undefined);
   for (const entry of [...summary.baseline, ...summary.recent]) Object.freeze(entry);
   Object.freeze(summary.baseline);
@@ -245,7 +241,7 @@ test("invalid events, policies, signals, chronology, and corrupt summaries throw
     assert.throws(() => assess(candidate, summary, {}, [{ code: "extra:test", text: "Test signal.", weight }]));
   }
   for (const bad of [
-    null, { ...summary, version: 7 }, { ...summary, through: NaN }, { ...summary, recent: Array(129).fill(summary.recent[0]) },
+    null, { ...summary, version: 8 }, { ...summary, through: NaN }, { ...summary, recent: Array(129).fill(summary.recent[0]) },
     { ...summary, baseline: [{ ...summary.baseline[0], outcome: "refused" }] },
     { ...summary, baseline: [summary.baseline[0], summary.baseline[0]] },
     { ...summary, recent: [{ ...summary.recent[0], hour: 24 }] },
@@ -255,7 +251,7 @@ test("invalid events, policies, signals, chronology, and corrupt summaries throw
   assert.deepEqual(assess(candidate, JSON.parse(JSON.stringify(summary)), {}), assess(candidate, summary, {}));
 });
 
-test("replay assesses before learning, counts reasons, and skips dispute markers", () => {
+test("replay counts cold-start assessments and skips dispute markers", () => {
   const first = event(START, { id: "event-seed" });
   const stream = [
     first,
@@ -268,8 +264,8 @@ test("replay assesses before learning, counts reasons, and skips dispute markers
     reasons: { not_enough_history: 3 },
   });
   assert.deepEqual(replay(stream, { minHistoryDays: 1 }), {
-    levels: { ordinary: 2, unusual: 1, alarming: 0 },
-    reasons: { not_enough_history: 1 },
+    levels: { ordinary: 0, unusual: 3, alarming: 0 },
+    reasons: { not_enough_history: 3 },
   });
 });
 
@@ -309,7 +305,7 @@ test("property: adding valid signals never lowers the level or removes an existi
 test("an unrelated accepted flood cannot make evicted refusals look ordinary", () => {
   const time = START + 7 * DAY;
   const candidate = event(time + HOUR);
-  const summary = learn([
+  const summary = recordEvents([
     event(time, { outcome: "refused" }),
     event(time + MINUTE, { outcome: "refused" }),
   ], regularHistory());
@@ -317,8 +313,8 @@ test("an unrelated accepted flood cannot make evicted refusals look ordinary", (
 
   const flood = Array.from({ length: 130 }, (_, index) =>
     event(time + 2 * MINUTE + index, { action: "example:report:refresh" }));
-  const flooded = learn(flood, summary);
-  assert.deepEqual(flooded.baseline.slice(0, -1), summary.baseline);
+  const flooded = recordEvents(flood, summary);
+  assert.deepEqual(flooded.baseline, summary.baseline);
   const result = assess(candidate, flooded, {});
   assert.equal(result.level, "unusual");
   assert.deepEqual(codes(result), ["recent_history_truncated"]);
@@ -330,7 +326,7 @@ test("a late dispute removes both ledgers and stale accepted or refused copies a
   const time = START + 7 * DAY;
   const disputed = event(time, { id: "event-poppy", deviceId: "device-poppy" });
   const later = event(time + 2 * DAY);
-  const prior = learn([disputed, later], regularHistory());
+  const prior = summarize(seedPriorSample(regularHistory(), disputed), later);
   const corrected = summarize(prior, { ...disputed, outcome: "disputed" });
   assert.deepEqual(corrected, removeDisputed(prior, disputed));
   assert.equal(corrected.through, later.time);
@@ -341,7 +337,7 @@ test("a late dispute removes both ledgers and stale accepted or refused copies a
   const serialized = JSON.parse(JSON.stringify(corrected));
   assert.equal(assess(stale, serialized, {}).level, "unusual");
   assert.deepEqual(codes(assess(stale, serialized, {})), ["disputed_event"]);
-  const ignored = learn([stale, { ...stale, outcome: "refused" }], serialized);
+  const ignored = recordEvents([stale, { ...stale, outcome: "refused" }], serialized);
   assert.deepEqual(ignored, corrected);
   assert.deepEqual(summarize(ignored, { ...stale, time: later.time + 61 * DAY }), corrected);
   assert.throws(() => assess(stale, { ...corrected, baseline: prior.baseline }, {}), /withdrawn entry/);
@@ -355,7 +351,7 @@ test("an ID-less withdrawal blocks a retry at the watermark without matching a d
   assert.deepEqual(summarize(withdrawn, original), withdrawn);
   assert.deepEqual(codes(assess(original, withdrawn, {})), ["disputed_event"]);
   const different = summarize(withdrawn, event(time, { deviceId: "device-ochre" }));
-  assert.equal(different.baseline.at(-1).deviceId, "device-ochre");
+  assert.equal(different.recent.at(-1).deviceId, "device-ochre");
   const advanced = summarize(different, event(time + 1));
   assert.deepEqual(advanced.withdrawals, []);
   assert.deepEqual(summarize(advanced, original), advanced);
@@ -370,11 +366,11 @@ test("replay counts a retained ID once and excludes future copies after a disput
     minHistoryDays: 1,
   });
   assert.deepEqual(report, {
-    levels: { ordinary: 1, unusual: 1, alarming: 0 },
-    reasons: { not_enough_history: 1 },
+    levels: { ordinary: 0, unusual: 2, alarming: 0 },
+    reasons: { not_enough_history: 2 },
   });
-  const repeated = learn([first, retry]);
-  assert.equal(repeated.baseline.length, 1);
+  const repeated = recordEvents([first, retry]);
+  assert.equal(repeated.baseline.length, 0);
   assert.equal(repeated.recent.length, 1);
 });
 
@@ -384,7 +380,7 @@ test("version 1 summaries remain usable and a full legacy ledger is treated cons
   const candidate = event(START + 7 * DAY);
   assert.deepEqual(assess(candidate, legacy, {}), assess(candidate, current, {}));
   const migrated = summarize(advanceAttemptWatermark(legacy, current.attemptThrough), candidate);
-  assert.equal(migrated.version, 6);
+  assert.equal(migrated.version, 7);
   assert.deepEqual(migrated.withdrawals, []);
   const recentEntry = summarize(undefined, event(candidate.time, {
     action: "example:report:refresh",
@@ -398,7 +394,7 @@ test("withdrawal records are bounded and expire with the baseline horizon", () =
   const base = summarize(regularHistory(), event(time));
   const markers = Array.from({ length: 130 }, (_, index) =>
     event(time, { id: `event-birch-${index}`, outcome: "disputed" }));
-  const summary = learn(markers, base);
+  const summary = recordEvents(markers, base);
   assert.equal(summary.withdrawals.length, 128);
   assert.deepEqual(summary.withdrawals[0], { at: time, id: "event-birch-2" });
   assert.deepEqual(summary.withdrawals.at(-1), { at: time, id: "event-birch-129" });
@@ -416,8 +412,9 @@ test("a retimestamped retry cannot teach the baseline after its exact withdrawal
   const loaded = JSON.parse(JSON.stringify(expired));
   assert.deepEqual(summarize(loaded, retry), loaded);
   assert.ok(codes(assess(retry, loaded, { minHistoryDays: 1 })).includes("possible_disputed_event"));
-  assert.ok(summarize(loaded, event(keeper.time, { action: DELETE, id: "event-unrelated" }))
-    .baseline.some(entry => entry.action === DELETE));
+  const unrelated = summarize(loaded, event(keeper.time, { action: DELETE, id: "event-unrelated" }));
+  assert.equal(unrelated.recent.at(-1).id, "event-unrelated");
+  assert.deepEqual(unrelated.baseline, loaded.baseline);
   assert.deepEqual(replay([{ ...original, outcome: "disputed" }, keeper, retry], { minHistoryDays: 1 }), {
     levels: { ordinary: 0, unusual: 1, alarming: 0 },
     reasons: { not_enough_history: 1 },
@@ -430,7 +427,7 @@ test("an evicted ID withdrawal blocks a retry at the same timestamp", () => {
   const withdrawn = removeDisputed(summarize(regularHistory(), original), original);
   const others = Array.from({ length: 128 }, (_, index) =>
     event(time, { id: `event-indigo-${index}`, outcome: "disputed" }));
-  const evicted = learn(others, withdrawn);
+  const evicted = recordEvents(others, withdrawn);
   assert.ok(evicted.withdrawals.every(withdrawal => withdrawal.id !== original.id));
   assert.deepEqual(summarize(evicted, original), evicted);
   assert.deepEqual(codes(assess(original, evicted, {})), ["possible_disputed_event"]);
@@ -442,12 +439,12 @@ test("eviction of an ID-less withdrawal closes the timestamp to ID-less retries"
   const withdrawn = removeDisputed(summarize(regularHistory(), original), original);
   const others = Array.from({ length: 128 }, (_, index) =>
     event(time, { id: `event-mint-${index}`, outcome: "disputed" }));
-  const evicted = learn(others, withdrawn);
+  const evicted = recordEvents(others, withdrawn);
   assert.ok(evicted.withdrawals.every(withdrawal => "id" in withdrawal));
   assert.deepEqual(summarize(evicted, original), evicted);
   assert.deepEqual(codes(assess(original, evicted, {})), ["possible_disputed_event"]);
   const later = event(time + 1, { action: DELETE });
-  assert.ok(summarize(evicted, later).baseline.some(entry => entry.action === DELETE));
+  assert.equal(summarize(evicted, later).recent.at(-1).action, DELETE);
   const advanced = summarize(evicted, later);
   assert.deepEqual(summarize(advanced, original), advanced);
 });
@@ -461,7 +458,7 @@ test("migration remembers a version 2 withdrawal even when its exact record expi
   };
   const later = event(time + 60 * DAY);
   const migrated = summarize(advanceAttemptWatermark(legacy, original.attempt.sequence), later);
-  assert.equal(migrated.version, 6);
+  assert.equal(migrated.version, 7);
   assert.deepEqual(migrated.withdrawals, []);
   assert.equal(migrated.withdrawnIds.length, 512);
   assert.deepEqual(summarize(migrated, { ...original, time: later.time }), migrated);
@@ -478,7 +475,7 @@ test("a saturated withdrawal filter reports possible matches without learning fr
   assert.deepEqual(summarize(summary, candidate), { ...summary, attemptThrough: candidate.attempt.sequence });
 });
 
-test("rotation restores learning from a saturated legacy filter and retires stale retries", () => {
+test("rotation restores intake from a saturated legacy filter and retires stale retries", () => {
   const current = regularHistory();
   const time = START + 7 * DAY;
   const older = { version: 3, through: current.through, baseline: legacyEntries(current.baseline), recent: legacyEntries(current.recent),
@@ -501,23 +498,24 @@ test("rotation restores learning from a saturated legacy filter and retires stal
   assert.deepEqual(summarize(rotated, { ...stale, id: undefined }), rotated);
 
   const fresh = event(time, { action: DELETE, eventIdentity: createEventIdentity(rotated.generation, "event-seaglass") });
-  const learned = summarize(rotated, fresh);
-  assert.equal(learned.baseline.at(-1).id, "event-seaglass");
-  assert.equal(learned.recent.at(-1).generation, 1);
-  const disputed = summarize(learned, { ...fresh, outcome: "disputed" });
+  const observed = summarize(rotated, fresh);
+  assert.deepEqual(observed.baseline, rotated.baseline);
+  assert.equal(observed.recent.at(-1).id, "event-seaglass");
+  assert.equal(observed.recent.at(-1).generation, 1);
+  const disputed = summarize(observed, { ...fresh, outcome: "disputed" });
   assert.equal(withdrawalFilterStatus(disputed).bitsSet, 4);
   const twiceRotated = rotateWithdrawalGeneration(disputed);
   assert.deepEqual(summarize(twiceRotated, { ...fresh, time: time + DAY }), twiceRotated);
-  assert.equal(summarize(twiceRotated, event(time, { action: DELETE, eventIdentity: createEventIdentity(2, "event-ochre") })).baseline.at(-1).id,
+  assert.equal(summarize(twiceRotated, event(time, { action: DELETE, eventIdentity: createEventIdentity(2, "event-ochre") })).recent.at(-1).id,
     "event-ochre");
 });
 
 test("rotation keeps withdrawals scoped to the generation even when IDs overlap", () => {
   const time = START + 7 * DAY;
   const old = event(time, { action: DELETE, id: "event-garnet" });
-  const summary = rotateWithdrawalGeneration(summarize(regularHistory(), old));
+  const summary = rotateWithdrawalGeneration(seedPriorSample(regularHistory(), old));
   const fresh = event(time + DAY, { action: DELETE, id: old.id, eventIdentity: createEventIdentity(1, old.id) });
-  const learned = summarize(summary, fresh);
+  const learned = seedPriorSample(summary, fresh);
   assert.ok(learned.baseline.some(entry => entry.id === old.id && entry.generation === undefined));
   assert.ok(learned.baseline.some(entry => entry.id === fresh.id && entry.generation === 1));
 
@@ -563,8 +561,8 @@ test("replay applies rotation markers in input order and ignores retired retries
   const stream = [initial, { ...original, outcome: "disputed" }, rotation, original, fresh,
     { ...original, time: START + 90 * DAY }];
   assert.deepEqual(replay(stream, { minHistoryDays: 1 }), {
-    levels: { ordinary: 1, unusual: 1, alarming: 0 },
-    reasons: { not_enough_history: 1 },
+    levels: { ordinary: 0, unusual: 2, alarming: 0 },
+    reasons: { not_enough_history: 2 },
   });
   assert.throws(() => replay([initial, fresh], {}), /future event generation/);
   assert.throws(() => replay([rotation], {}), /replay rotation/);
@@ -598,18 +596,18 @@ test("a bound identity blocks restamped retries even when the raw ID or origin s
   }
 
   const fresh = event(time + DAY, { action: DELETE, eventIdentity: createEventIdentity(rotated.generation, "event-restamp-fresh") });
-  const learned = summarize(rotated, fresh);
-  assert.equal(learned.baseline.at(-1).id, "event-restamp-fresh");
-  assert.equal(learned.recent.at(-1).generation, 2);
+  const observed = summarize(rotated, fresh);
+  assert.equal(observed.recent.at(-1).id, "event-restamp-fresh");
+  assert.equal(observed.recent.at(-1).generation, 2);
   assert.throws(() => summarize(rotated, { ...fresh, originGeneration: NaN }), /origin generation/);
 });
 
 test("a dispute uses its recorded origin even when the incoming stamp was overwritten", () => {
   const time = START + 7 * DAY;
   const original = event(time, { action: DELETE, id: "event-restamp-coral", eventIdentity: createEventIdentity(0, "event-restamp-coral") });
-  const rotated = rotateWithdrawalGeneration(summarize(regularHistory(), original));
+  const rotated = rotateWithdrawalGeneration(seedPriorSample(regularHistory(), original));
   const fresh = event(time + DAY, { action: DELETE, eventIdentity: createEventIdentity(1, original.id) });
-  const learned = summarize(rotated, fresh);
+  const learned = seedPriorSample(rotated, fresh);
   const dispute = { ...original, outcome: "disputed", generation: 1, originGeneration: 1, time: time + 61 * DAY };
 
   const corrected = summarize(learned, dispute);
@@ -630,8 +628,8 @@ test("replay skips restamped retries and preserves the original scope of dispute
   const oldDispute = { ...restamped, outcome: "disputed", time: START + 61 * DAY };
   assert.deepEqual(replay([initial, rotation, restamped, { ...restamped, eventIdentity: undefined }, fresh,
     oldDispute, final], { minHistoryDays: 1 }), {
-    levels: { ordinary: 2, unusual: 1, alarming: 0 },
-    reasons: { not_enough_history: 1 },
+    levels: { ordinary: 0, unusual: 3, alarming: 0 },
+    reasons: { not_enough_history: 3 },
   });
   assert.throws(() => replay([initial, rotation, { ...oldDispute, eventIdentity: undefined, attempt: undefined }], {}),
     /attempt receipt/);
@@ -652,13 +650,13 @@ test("bound IDs drive deduplication and withdrawals when legacy IDs disagree", (
   const rotated = rotateWithdrawalGeneration(regularHistory());
   const eventIdentity = createEventIdentity(1, "example:identity:juniper");
   const original = event(time, { action: DELETE, id: "event-unrelated", eventIdentity });
-  const learned = summarize(rotated, original);
-  assert.equal(learned.baseline.at(-1).id, "example:identity:juniper");
-  assert.equal(learned.baseline.at(-1).generation, 1);
-  const migrated = JSON.parse(JSON.stringify(learned));
+  const observed = summarize(rotated, original);
+  assert.equal(observed.recent.at(-1).id, "example:identity:juniper");
+  assert.equal(observed.recent.at(-1).generation, 1);
+  const migrated = JSON.parse(JSON.stringify(observed));
   const retry = { ...original, time: time + DAY, id: "different-legacy-id", originGeneration: 0, generation: 0 };
   assert.deepEqual(summarize(migrated, retry), migrated);
-  const withdrawn = removeDisputed(learned, retry);
+  const withdrawn = removeDisputed(observed, retry);
   assert.ok(withdrawn.recent.every(entry => entry.id !== "example:identity:juniper"));
   assert.deepEqual(codes(assess(retry, withdrawn, {})), ["disputed_event"]);
 });
@@ -688,11 +686,12 @@ test("reissuing an ID cannot make a withdrawn attempt teach again after expiry",
 
   const reissued = { ...original, time: advanced.through + DAY, eventIdentity: createEventIdentity(0, "event-ash") };
   const loaded = JSON.parse(JSON.stringify(advanced));
-  assert.deepEqual(codes(assess(reissued, loaded, { minHistoryDays: 1 })), ["replayed_attempt"]);
+  assert.deepEqual(codes(assess(reissued, loaded, { minHistoryDays: 1 })), ["not_enough_history", "replayed_attempt"]);
   assert.deepEqual(summarize(loaded, reissued), loaded);
   assert.deepEqual(summarize(loaded, { ...reissued, outcome: "refused" }), loaded);
-  assert.ok(summarize(loaded, event(reissued.time, { action: DELETE, eventIdentity: reissued.eventIdentity }))
-    .baseline.some(entry => entry.action === DELETE));
+  const fresh = summarize(loaded, event(reissued.time, { action: DELETE, eventIdentity: reissued.eventIdentity }));
+  assert.equal(fresh.recent.at(-1).id, "event-ash");
+  assert.deepEqual(fresh.baseline, loaded.baseline);
 });
 
 test("a pending original receipt cannot learn under an identity reissued after rotation", () => {
@@ -706,7 +705,7 @@ test("a pending original receipt cannot learn under an identity reissued after r
   assert.deepEqual(codes(assess(reissued, rotated, {})), ["unverified_attempt"]);
   assert.deepEqual(result, rotated);
   const fresh = event(time, { action: DELETE, eventIdentity: createEventIdentity(1, "event-pine") });
-  assert.equal(summarize(result, fresh).baseline.at(-1).id, "event-pine");
+  assert.equal(summarize(result, fresh).recent.at(-1).id, "event-pine");
 });
 
 test("a reissued dispute removes the original by receipt and replay skips reissued retries", () => {
@@ -753,7 +752,7 @@ test("a receipt remains bound to its first ID even before the attempt has been o
   assert.deepEqual(summarize(summary, reissued), summary);
 
   const recorded = summarize(summary, original);
-  assert.equal(recorded.baseline.at(-1).id, "event-poplar");
+  assert.equal(recorded.recent.at(-1).id, "event-poplar");
   assert.throws(() => removeDisputed(recorded, { ...reissued, attempt: { ...original.attempt, id: "event-basswood" } }),
     /dispute attempt receipt/);
 });
@@ -764,68 +763,93 @@ test("intake cannot teach from a retry with a newly issued identity and receipt"
   const withdrawn = summarize(regularHistory(), { ...original, outcome: "disputed" });
   const rotated = rotateWithdrawalGeneration(withdrawn);
   const retry = event(time + DAY, { action: DELETE, eventIdentity: createEventIdentity(1, "event-spruce-copy") });
-  const observed = recordAttempt(rotated, retry);
+  const observed = summarize(rotated, retry);
   assert.deepEqual(observed.baseline, rotated.baseline);
   assert.equal(observed.recent.at(-1).id, "event-spruce-copy");
-  assert.throws(() => recordAttempt(rotated, { ...retry, baselineConfirmed: true }), /event fields/);
+  assert.throws(() => summarize(rotated, { ...retry, baselineConfirmed: true }), /event fields/);
 });
 
-test("confirmation admits only matching retained accepted attempts and is idempotent", () => {
+test("the legacy confirmation API validates receipts without changing history", () => {
   const original = event(START, { id: "event-birch-confirmed" });
   const refused = event(START + DAY, { outcome: "refused", id: "event-hawthorn-refused" });
-  const observed = recordAttempt(recordAttempt(undefined, original), refused);
+  const observed = summarize(summarize(undefined, original), refused);
   assert.equal(observed.baseline.length, 0);
   assert.deepEqual(confirmBaseline(observed, refused.attempt), observed);
   assert.deepEqual(confirmBaseline(observed, { ...original.attempt, id: "other-event" }), observed);
 
-  const confirmed = confirmBaseline(observed, original.attempt);
-  assert.equal(confirmed.baseline[0].id, original.id);
-  assert.equal(confirmed.recent[0].baselineConfirmed, true);
-  const serialized = JSON.parse(JSON.stringify(confirmed));
+  assert.deepEqual(confirmBaseline(observed, original.attempt), observed);
+  const serialized = JSON.parse(JSON.stringify(observed));
   assert.deepEqual(confirmBaseline(serialized, original.attempt), serialized);
-  const pool = removeDisputed(confirmed, original);
+  const pool = removeDisputed(observed, original);
   assert.deepEqual(pool.baseline, []);
   assert.deepEqual(confirmBaseline(pool, original.attempt), pool);
   const rotated = rotateWithdrawalGeneration(observed);
   assert.deepEqual(confirmBaseline(rotated, original.attempt), rotated);
-  assert.throws(() => confirmBaseline({ ...observed, recent: [{ ...observed.recent[1], baselineConfirmed: true }] },
-    original.attempt), /baseline confirmation flag/);
+  assert.throws(() => confirmBaseline(observed, { ...original.attempt, sequence: -1 }), /attempt sequence/);
+  assert.throws(() => confirmBaseline({ ...observed, recent: [{ ...observed.recent[0], baselineConfirmed: true }] },
+    original.attempt), /summary entry fields/);
 });
 
-test("late confirmations keep chronological baseline order and respect spacing on both sides", () => {
-  const first = event(START);
-  const middle = event(START + DAY + HOUR);
-  const last = event(START + 2 * DAY);
-  const observed = [first, middle, last].reduce(recordAttempt, undefined);
-  const confirmed = [last, middle, first].reduce((summary, item) => confirmBaseline(summary, item.attempt), observed);
-  assert.deepEqual(confirmed.baseline.map(entry => entry.time), [first.time, last.time]);
-  assert.deepEqual(confirmed.recent.map(entry => entry.baselineConfirmed), [true, true, true]);
-  const candidate = event(START + 3 * DAY);
-  assert.doesNotThrow(() => assess(candidate, confirmed, { minHistoryDays: 1 }));
+test("version 6 migration retains existing baseline samples and discards confirmation flags", () => {
+  const prior = regularHistory();
+  const attempt = event(START + 39 * DAY);
+  const observed = summarize(prior, attempt);
+  const legacy = { ...observed, version: 6, recent: [{ ...observed.recent[0], baselineConfirmed: true }] };
+  const candidate = event(START + 40 * DAY);
+  assert.ok(codes(assess(candidate, legacy, {})).includes("long_gap"));
+  const migrated = confirmBaseline(legacy, attempt.attempt);
+  assert.deepEqual(migrated, observed);
+  assert.deepEqual(migrated.baseline, prior.baseline);
+  assert.equal(migrated.recent[0].baselineConfirmed, undefined);
 });
 
-test("a purported acceptance from intake alone cannot clear the long-gap signal", () => {
+test("a purported acceptance and its confirmation cannot clear the long-gap signal", () => {
   const prior = regularHistory();
   const unconfirmed = event(START + 39 * DAY);
   const candidate = event(START + 40 * DAY);
-  const observed = recordAttempt(prior, unconfirmed);
+  const observed = summarize(prior, unconfirmed);
   assert.ok(codes(assess(candidate, observed, {})).includes("long_gap"));
-  assert.ok(!codes(assess(candidate, confirmBaseline(observed, unconfirmed.attempt), {})).includes("long_gap"));
+  assert.ok(codes(assess(candidate, confirmBaseline(observed, unconfirmed.attempt), {})).includes("long_gap"));
 });
 
-test("replay keeps intake cold until the authoritative confirmation appears", () => {
-  const first = event(START);
-  const second = event(START + DAY);
-  const third = event(START + 2 * DAY);
+test("replay ignores mistaken confirmations and leaves a new history cold", () => {
+  const first = event(START, { id: "event-original-alder" });
+  const second = event(START + DAY, { id: "event-reissued-alder" });
+  const third = event(START + 2 * DAY, { id: "event-later-fir" });
   const policy = { minHistoryDays: 1 };
-  assert.deepEqual(replayRaw([first, second, third], policy), {
+  assert.deepEqual(replay([first, second, third], policy), {
     levels: { ordinary: 0, unusual: 3, alarming: 0 },
     reasons: { not_enough_history: 3 },
   });
-  assert.deepEqual(replayRaw([first, second, { type: "confirm_baseline", attempt: first.attempt }, third], policy), {
-    levels: { ordinary: 1, unusual: 2, alarming: 0 },
-    reasons: { not_enough_history: 2 },
+  assert.deepEqual(replay([first, { ...first, outcome: "disputed" }, second,
+    { type: "confirm_baseline", attempt: second.attempt }, third], policy), {
+    levels: { ordinary: 0, unusual: 3, alarming: 0 },
+    reasons: { not_enough_history: 3 },
   });
-  assert.throws(() => replayRaw([first, { type: "confirm_baseline", attempt: first.attempt, confirmed: true }], policy),
+  assert.throws(() => replay([first, { type: "confirm_baseline", attempt: first.attempt, confirmed: true }], policy),
     /replay confirmation fields/);
+});
+
+test("a stale retry with a new identity and receipt cannot teach even when confirmed as new", () => {
+  const time = START + 7 * DAY;
+  const original = event(time, { action: DELETE, eventIdentity: createEventIdentity(0, "event-sycamore") });
+  const withdrawn = summarize(regularHistory(), { ...original, outcome: "disputed" });
+  const rotated = rotateWithdrawalGeneration(withdrawn);
+  const retry = event(time + DAY, { action: DELETE, eventIdentity: createEventIdentity(1, "event-sycamore-copy") });
+  const observed = summarize(rotated, retry);
+  assert.equal(observed.recent.at(-1).id, "event-sycamore-copy");
+  assert.deepEqual(confirmBaseline(observed, retry.attempt), observed);
+});
+
+test("mistaken confirmations cannot repopulate an expired baseline", () => {
+  const prior = regularHistory();
+  const retry = event(START + 65 * DAY, { id: "event-reissued-willow" });
+  const expired = summarize(prior, retry);
+  assert.deepEqual(expired.baseline, []);
+  const confirmed = confirmBaseline(expired, retry.attempt);
+  assert.deepEqual(confirmed.baseline, []);
+  const next = event(retry.time + DAY);
+  assert.deepEqual(assess(next, confirmed, { minHistoryDays: 1 }), {
+    level: "unusual", reasons: [{ code: "not_enough_history", text: "not enough history", weight: 0 }],
+  });
 });

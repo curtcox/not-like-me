@@ -1,5 +1,5 @@
 import {
-  admitConfirmedAttempt, attemptStatus, currentHistory, generationStatus, isRepeated, isWithdrawn, possiblyWithdrawn,
+  attemptStatus, currentHistory, generationStatus, isRepeated, isWithdrawn, possiblyWithdrawn,
   recordAttempt, requireChronology, withdrawAttempt,
 } from "./history.js";
 import { resolvePolicy } from "./policy.js";
@@ -15,17 +15,15 @@ import { countSetBits, WITHDRAWN_ID_BITS } from "./withdrawn-ids.js";
 export { createEventIdentity } from "./validation.js";
 
 export type {
-  Assessment, AttemptReceipt, CurrentSummary, Event, Expectations, ExtraSignal, FilteredSummary, GenerationalSummary,
-  HistoryEntry, LegacySummary, Level,
-  Outcome, Policy, PreviousSummary, Reason, RecentEntry, ReplayEntry, ReplayReport, SequencedSummary, Summary,
-  WeightedReasonCode, Withdrawal,
-  WithdrawalFilterStatus,
+  Assessment, AttemptReceipt, ConfirmationSummary, CurrentSummary, Event, Expectations, ExtraSignal, FilteredSummary,
+  GenerationalSummary, HistoryEntry, LegacySummary, Level, Outcome, Policy, PreviousSummary, Reason, RecentEntry,
+  ReplayEntry, ReplayReport, SequencedSummary, Summary, WeightedReasonCode, Withdrawal, WithdrawalFilterStatus,
 } from "./types.js";
 
 /** Record an attempt for risk signals. Use undefined before the first event. */
 export function summarize(summary: Summary | undefined, event: Event): CurrentSummary {
   validateSummary(summary);
-  check(summary === undefined || summary.version === 5 || summary.version === 6, "legacy attempt watermark migration");
+  check(summary === undefined || summary.version >= 5, "legacy attempt watermark migration");
   return applyAttempt(summary, prepare(event)).next;
 }
 
@@ -75,19 +73,19 @@ export function assess(
   return score(candidate, history, resolved, extraSignals, suppression);
 }
 
-/** Admit retained evidence only after an independent operation record confirms the original receipt. */
+/** @deprecated Baseline confirmations are ignored. This function validates and upgrades existing summaries. */
 export function confirmBaseline(summary: Summary, attempt: AttemptReceipt): CurrentSummary {
   validateSummary(summary);
-  check(summary?.version === 5 || summary?.version === 6, "legacy attempt watermark migration");
+  check(summary !== undefined && summary.version >= 5, "legacy attempt watermark migration");
   validateAttempt(attempt);
-  return admitConfirmedAttempt(currentHistory(summary, summary.through), attempt);
+  return currentHistory(summary, summary.through);
 }
 
 /** Withdraw matching retained evidence without advancing the summary's watermark. */
 export function removeDisputed(summary: Summary, event: Event): CurrentSummary {
   validateSummary(summary);
   check(summary !== undefined, "summary");
-  check(summary.version === 5 || summary.version === 6, "legacy attempt watermark migration");
+  check(summary.version >= 5, "legacy attempt watermark migration");
   const input = prepare(event);
   const prepared = input.event;
   const generation = generationStatus(input, summary);
@@ -119,11 +117,11 @@ export function withdrawalFilterStatus(summary: Summary): WithdrawalFilterStatus
 export function rotateWithdrawalGeneration(summary: Summary): CurrentSummary {
   validateSummary(summary);
   check(summary !== undefined, "summary");
-  check(summary.version === 5 || summary.version === 6, "legacy attempt watermark migration");
+  check(summary.version >= 5, "legacy attempt watermark migration");
   const { generation, through, baseline, recent, recentTruncatedThrough, attemptThrough } = currentHistory(summary, summary.through);
   check(generation < Number.MAX_SAFE_INTEGER, "generation limit");
   return {
-    version: 6,
+    version: 7,
     generation: generation + 1,
     through,
     attemptThrough,
@@ -134,7 +132,7 @@ export function rotateWithdrawalGeneration(summary: Summary): CurrentSummary {
   };
 }
 
-/** Tally historical scrutiny and apply baseline confirmations in input order. */
+/** Tally historical scrutiny in input order. Legacy confirmation markers have no effect. */
 export function replay(events: readonly ReplayEntry[], policy: Policy): ReplayReport {
   check(Array.isArray(events as unknown), "replay events");
   const resolved = resolvePolicy(policy);
@@ -146,7 +144,7 @@ export function replay(events: readonly ReplayEntry[], policy: Policy): ReplayRe
       if (event.type === "confirm_baseline") {
         fields(event, ["type", "attempt"], "replay confirmation fields");
         check(summary !== undefined, "replay confirmation");
-        summary = confirmBaseline(summary, event.attempt);
+        validateAttempt(event.attempt);
         continue;
       }
       fields(event, ["type"], "replay marker fields");
