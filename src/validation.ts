@@ -1,0 +1,152 @@
+import type { Event, ExtraSignal, HistoryEntry, Summary } from "./types.js";
+
+export const HOUR = 3_600_000;
+export const DAY = 24 * HOUR;
+export const BASELINE_DAYS = 60;
+export const DAILY_SAMPLES = 16;
+export const RECENT_DAYS = 7;
+export const RECENT_LIMIT = 128;
+
+const MAX_TIME = 8_640_000_000_000_000;
+const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const identityFields = ["action", "id", "target", "deviceId", "place"] as const;
+const entryFields = [...identityFields, "time", "hour", "weekday", "outcome"];
+const eventFields = [...identityFields, "time", "timeZone", "outcome", "tags"];
+
+export type PreparedEvent = HistoryEntry | (Omit<HistoryEntry, "outcome"> & {
+  readonly outcome: "disputed";
+});
+
+export function check(condition: unknown, field: string): asserts condition {
+  if (!condition) throw new TypeError(`Invalid ${field}`);
+}
+
+export function record(value: unknown, field: string): asserts value is Record<string, unknown> {
+  check(value !== null && typeof value === "object" && !Array.isArray(value), field);
+  const prototype = Object.getPrototypeOf(value);
+  check(prototype === null || Object.getPrototypeOf(prototype) === null, field);
+}
+
+export function fields(value: object, allowed: readonly string[], field: string): void {
+  check(Reflect.ownKeys(value).every(key => typeof key === "string" && allowed.includes(key)), field);
+}
+
+export function token(value: unknown, field: string): asserts value is string {
+  check(typeof value === "string" && value.length > 0 && value.length <= 128
+    && !/[^A-Za-z0-9:_./=+-]/u.test(value), field);
+}
+
+export function integer(value: unknown, min: number, max: number, field: string): asserts value is number {
+  check(typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max, field);
+}
+
+export function numberIn(value: unknown, min: number, max: number, field: string): asserts value is number {
+  check(typeof value === "number" && Number.isFinite(value) && value >= min && value <= max, field);
+}
+
+function identity(value: Record<string, unknown>): void {
+  token(value.action, "action");
+  for (const field of identityFields.slice(1)) {
+    if (value[field] !== undefined) token(value[field], field);
+  }
+}
+
+export function prepare(event: Event): PreparedEvent {
+  record(event, "event");
+  fields(event, eventFields, "event fields");
+  identity(event);
+  integer(event.time, -MAX_TIME, MAX_TIME, "event time");
+  check(event.outcome === "accepted" || event.outcome === "refused" || event.outcome === "disputed", "outcome");
+  if (event.tags !== undefined) {
+    check(Array.isArray(event.tags) && event.tags.length <= 32, "tags");
+    for (const tag of event.tags) token(tag, "tag");
+  }
+  token(event.timeZone, "time zone");
+  check(/^[A-Za-z]/u.test(event.timeZone), "IANA time zone");
+
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: event.timeZone,
+    weekday: "short",
+    hour: "numeric",
+    hourCycle: "h23",
+  }).formatToParts(event.time);
+  const hour = Number(parts.find(part => part.type === "hour")?.value);
+  const weekday = weekdays.indexOf(parts.find(part => part.type === "weekday")?.value ?? "");
+  integer(hour, 0, 23, "local hour");
+  integer(weekday, 0, 6, "local weekday");
+
+  return {
+    action: event.action,
+    time: event.time,
+    outcome: event.outcome,
+    hour,
+    weekday,
+    ...(event.target === undefined ? {} : { target: event.target }),
+    ...(event.deviceId === undefined ? {} : { deviceId: event.deviceId }),
+    ...(event.place === undefined ? {} : { place: event.place }),
+    ...(event.id === undefined ? {} : { id: event.id }),
+  };
+}
+
+function validateEntry(value: unknown): asserts value is HistoryEntry {
+  record(value, "summary entry");
+  fields(value, entryFields, "summary entry fields");
+  identity(value);
+  integer(value.time, -MAX_TIME, MAX_TIME, "summary entry time");
+  integer(value.hour, 0, 23, "summary entry hour");
+  integer(value.weekday, 0, 6, "summary entry weekday");
+  check(value.outcome === "accepted" || value.outcome === "refused", "summary entry outcome");
+}
+
+export function utcDay(time: number): number {
+  return Math.floor(time / DAY);
+}
+
+export function validateSummary(summary: Summary | undefined): void {
+  if (summary === undefined) return;
+  record(summary, "summary");
+  fields(summary, ["version", "through", "baseline", "recent"], "summary fields");
+  check(summary.version === 1, "summary version");
+  integer(summary.through, -MAX_TIME, MAX_TIME, "summary watermark");
+  check(Array.isArray(summary.baseline) && summary.baseline.length <= BASELINE_DAYS * DAILY_SAMPLES, "baseline size");
+  check(Array.isArray(summary.recent) && summary.recent.length <= RECENT_LIMIT, "recent size");
+
+  let priorTime = -Infinity;
+  let priorDay = -Infinity;
+  let samplesToday = 0;
+  const lastByAction = new Map<string, number>();
+  for (const entry of summary.baseline) {
+    validateEntry(entry);
+    const day = utcDay(entry.time);
+    check(entry.outcome === "accepted" && entry.time >= priorTime && entry.time <= summary.through
+      && utcDay(summary.through) - day < BASELINE_DAYS, "baseline entry");
+    if (day !== priorDay) samplesToday = 0;
+    check(++samplesToday <= DAILY_SAMPLES, "daily sample count");
+    check(entry.time - (lastByAction.get(entry.action) ?? -Infinity) >= DAY, "baseline action spacing");
+    lastByAction.set(entry.action, entry.time);
+    priorTime = entry.time;
+    priorDay = day;
+  }
+
+  priorTime = -Infinity;
+  for (const entry of summary.recent) {
+    validateEntry(entry);
+    check(entry.time >= priorTime && entry.time <= summary.through
+      && summary.through - entry.time <= RECENT_DAYS * DAY, "recent entry");
+    priorTime = entry.time;
+  }
+}
+
+export function validateSignals(signals: readonly ExtraSignal[]): void {
+  check(Array.isArray(signals) && signals.length <= 64, "extra signals");
+  const codes = new Set<string>();
+  for (const signal of signals) {
+    record(signal, "extra signal");
+    fields(signal, ["code", "text", "weight"], "extra signal fields");
+    token(signal.code, "extra signal code");
+    check(signal.code.startsWith("extra:") && signal.code.length > 6 && !codes.has(signal.code), "extra signal code");
+    check(typeof signal.text === "string" && signal.text.trim().length > 0 && signal.text.length <= 512, "extra signal text");
+    numberIn(signal.weight, 0, 10_000, "extra signal weight");
+    codes.add(signal.code);
+  }
+}
