@@ -6,11 +6,11 @@ import { admitOperation, bindOperation } from "./operations.js";
 import { resolvePolicy } from "./policy.js";
 import { score } from "./scoring.js";
 import type {
-  Assessment, AttemptReceipt, CurrentSummary, Event, ExtraSignal, OperationOrigin, Policy, ReplayEntry, ReplayReport, Summary,
-  WithdrawalFilterStatus,
+  Assessment, AttemptReceipt, CurrentSummary, Event, ExtraSignal, OperationEvidence, OperationOrigin, Policy,
+  ReplayEntry, ReplayReport, Summary, WithdrawalFilterStatus,
 } from "./types.js";
 import {
-  check, fields, integer, prepare, validateAttempt, validateOperationOrigin, validateSignals, validateSummary,
+  check, fields, integer, prepare, prepareEvidence, validateAttempt, validateOperationOrigin, validateSignals, validateSummary,
 } from "./validation.js";
 import type { PreparedInput } from "./validation.js";
 import { countSetBits, WITHDRAWN_ID_BITS } from "./withdrawn-ids.js";
@@ -19,8 +19,9 @@ export { createEventIdentity } from "./validation.js";
 
 export type {
   Assessment, AttemptReceipt, ConfirmationSummary, CurrentSummary, Event, Expectations, ExtraSignal, FilteredSummary,
-  FrozenSummary, GenerationalSummary, HistoryEntry, LegacySummary, Level, OperationOrigin, OperationSummary, Outcome,
-  Policy, PreviousSummary, Reason, RecentEntry, ReplayEntry, ReplayReport, SequencedSummary, Summary, WeightedReasonCode,
+  FrozenSummary, GenerationalSummary, HistoryEntry, LegacySummary, Level, OperationEvidence, OperationOrigin, OperationSummary,
+  Outcome, Policy, PreviousSummary, Reason, RecentEntry, ReplayEntry, ReplayReport, RequestSummary, SequencedSummary,
+  Summary, WeightedReasonCode,
   Withdrawal, WithdrawalFilterStatus,
 } from "./types.js";
 
@@ -93,13 +94,18 @@ export function registerOperation(summary: Summary | undefined, origin: Operatio
   return bindOperation(currentHistory(summary, summary?.through ?? origin.time), origin, requestSequence);
 }
 
-/** Confirm only the retained first attempt bound to the operation at registration. */
-export function confirmOperation(summary: Summary, origin: OperationOrigin, requestSequence: number): CurrentSummary {
+/** Admit a retained first attempt only when the trusted operation journal independently records it. */
+export function confirmOperation(
+  summary: Summary,
+  origin: OperationOrigin,
+  requestSequence: number,
+  evidence: OperationEvidence,
+): CurrentSummary {
   validateSummary(summary);
   check(summary !== undefined, "summary");
   validateOperationOrigin(origin);
   integer(requestSequence, 1, Number.MAX_SAFE_INTEGER, "request sequence");
-  return admitOperation(currentHistory(summary, summary.through), origin, requestSequence);
+  return admitOperation(currentHistory(summary, summary.through), origin, requestSequence, prepareEvidence(evidence));
 }
 
 /** Seed the operation watermark at cutover or retire pending operations through a trusted sequence. */
@@ -120,6 +126,15 @@ export function advanceRequestWatermark(summary: Summary, sequence: number): Cur
   integer(sequence, history.requestThrough ?? 0, Number.MAX_SAFE_INTEGER, "request watermark");
   if (sequence === history.requestThrough) return history;
   return { ...history, requestThrough: sequence, pendingOperations: [] };
+}
+
+/** Seed or raise the evidence watermark from a trusted operation journal at cutover. */
+export function advanceEvidenceWatermark(summary: Summary, sequence: number): CurrentSummary {
+  validateSummary(summary);
+  check(summary !== undefined && summary.version >= 5, "legacy attempt watermark migration");
+  const history = currentHistory(summary, summary.through);
+  integer(sequence, history.evidenceThrough ?? 0, Number.MAX_SAFE_INTEGER, "evidence watermark");
+  return { ...history, evidenceThrough: sequence };
 }
 
 /** Withdraw matching retained evidence without advancing the summary's watermark. */
@@ -159,11 +174,12 @@ export function rotateWithdrawalGeneration(summary: Summary): CurrentSummary {
   validateSummary(summary);
   check(summary !== undefined, "summary");
   check(summary.version >= 5, "legacy attempt watermark migration");
-  const { generation, through, baseline, recent, recentTruncatedThrough, attemptThrough, operationThrough, requestThrough } =
-    currentHistory(summary, summary.through);
+  const {
+    generation, through, baseline, recent, recentTruncatedThrough, attemptThrough, operationThrough, requestThrough, evidenceThrough,
+  } = currentHistory(summary, summary.through);
   check(generation < Number.MAX_SAFE_INTEGER, "generation limit");
   return {
-    version: 9,
+    version: 10,
     generation: generation + 1,
     through,
     attemptThrough,
@@ -172,6 +188,7 @@ export function rotateWithdrawalGeneration(summary: Summary): CurrentSummary {
     withdrawals: [],
     ...(operationThrough === undefined ? {} : { operationThrough }),
     ...(requestThrough === undefined ? {} : { requestThrough }),
+    ...(evidenceThrough === undefined ? {} : { evidenceThrough }),
     pendingOperations: [],
     ...(recentTruncatedThrough === undefined ? {} : { recentTruncatedThrough }),
   };
@@ -187,15 +204,21 @@ export function replay(events: readonly ReplayEntry[], policy: Policy): ReplayRe
   for (const event of events) {
     if (event !== null && typeof event === "object" && "type" in event) {
       if (event.type === "register_operation" || event.type === "confirm_operation") {
-        fields(event, ["type", "operation", "requestSequence"], "replay operation fields");
+        const operationFields = ["type", "operation", "requestSequence"];
+        if (event.type === "confirm_operation") operationFields.push("evidence");
+        fields(event, operationFields, "replay operation fields");
         if (event.requestSequence === undefined) {
-          // Older logs have no independent request provenance.
+          check(event.type !== "confirm_operation" || event.evidence === undefined, "request sequence");
           validateOperationOrigin(event.operation);
         } else if (event.type === "register_operation") {
           summary = registerOperation(summary, event.operation, event.requestSequence);
-        } else {
+        } else if (event.evidence !== undefined) {
           check(summary !== undefined, "replay operation confirmation");
-          summary = confirmOperation(summary, event.operation, event.requestSequence);
+          summary = confirmOperation(summary, event.operation, event.requestSequence, event.evidence);
+        } else {
+          // Older confirmation records carry no journal observation.
+          validateOperationOrigin(event.operation);
+          integer(event.requestSequence, 1, Number.MAX_SAFE_INTEGER, "request sequence");
         }
         continue;
       }

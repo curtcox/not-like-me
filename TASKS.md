@@ -68,3 +68,9 @@
 - [x] Reproduce baseline learning with a replacement idempotency record ^request-reproduction
 - [x] Bind admission to the original request sequence independently of backend records ^request-admission after:request-reproduction
 - [x] Verify new-user learning and retry regressions, then push to main ^request-delivery after:request-admission
+
+## Reissued request sequences
+
+- [x] Reproduce learning when the producer issues a fresh request sequence for a retry ^evidence-reproduction
+- [x] Require matching evidence from the original operation journal ^evidence-admission after:evidence-reproduction
+- [x] Verify regressions and push to main ^evidence-delivery after:evidence-admission

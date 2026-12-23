@@ -29,7 +29,9 @@ const requestSequence = 17;
 const original = { sequence: 1, attempt: earlier.attempt, time: earlier.time };
 const registered = registerOperation(undefined, original, requestSequence);
 const observed = summarize(registered, earlier);
-const summary = confirmOperation(observed, original, requestSequence);
+// Represents the original observation loaded from a trusted operation journal.
+const evidence = { sequence: 501, event: earlier };
+const summary = confirmOperation(observed, original, requestSequence, evidence);
 
 const attempt: Event = {
   ...earlier,
@@ -74,11 +76,11 @@ Keep a durable backend idempotency record for each operation. On first creation,
 
 1. Call `registerOperation(summary, original, requestSequence)` before recording the first attempt. This binds both sequences to that attempt. An already consumed request sequence cannot register a replacement backend record, even if that record has a fresh operation sequence.
 2. Record the attempt and its actual outcome with `summarize`. Intake by itself adds only recent risk evidence.
-3. After the operation succeeds, call `confirmOperation(summary, original, requestSequence)` with the stored first-write record and original request sequence. Confirmation requires the exact binding and can admit only its retained accepted attempt.
+3. After the operation succeeds, load its original observation from a trusted operation journal and call `confirmOperation(summary, original, requestSequence, evidence)`. The evidence contains the original event and an increasing per-user journal `sequence`. The journal is independent of the request producer and idempotency-record creation. Its source assigns a position to the underlying operation and returns the same row on retries.
 
-Keep registration, intake, rotation, and confirmation updates serialized per user. Up to 128 pending bindings are retained and expire after seven days against the summary's timestamp watermark or on rotation. Eviction, expiration, refusal, and withdrawal leave both sequences consumed. Confirm promptly. The daily and rolling sampling limits still apply. A fresh summary can move beyond cold-start scrutiny as enough samples accumulate.
+Confirmation compares the journal observation with the retained original receipt, outcome, timestamp, and scoring fields. It consumes a matching journal position at most once, including when the sampling limits skip the observation. Positions at or below the journal watermark stay blocked across expiry, disputes, and rotation. Process journal confirmations in increasing position order and serialize all summary updates per user. Up to 128 pending bindings are retained and expire after seven days against the summary's timestamp watermark or on rotation. A fresh summary can move beyond cold start as enough genuine samples accumulate.
 
-Reissuing an idempotency record, event identity, receipt, and confirmation leaves the original request sequence consumed. The guarantee relies on the request producer retaining that sequence. If the producer gives a stale retry a new request sequence as well, the library has no input that distinguishes it from a genuinely new request.
+If a retry gets a new request sequence, idempotency record, event identity, and receipt, its original journal row still cannot confirm the reminted attempt. If the trusted journal creates a second operation with a new position and matching reminted evidence, the library receives the same inputs as it would for a genuinely new operation. The application owns the journal's authority and must protect its first observation.
 
 ## Public API
 
@@ -87,22 +89,23 @@ Reissuing an idempotency record, event identity, receipt, and confirmation leave
 | `createEventIdentity(generation, id)` | Encodes a generation and stable ID. Create once when the event originates and persist the result. |
 | `registerOperation(summary, original, requestSequence)` | Reserves the request and operation sequences and binds them to the original receipt and timestamp. Use `undefined` for a genuinely new user. |
 | `summarize(summary, event)` | A new, bounded summary with the recent attempt recorded or disputed evidence withdrawn. |
-| `confirmOperation(summary, original, requestSequence)` | Admits a matching registered, retained accepted first attempt if the sampling rules allow. |
+| `confirmOperation(summary, original, requestSequence, evidence)` | Admits a retained accepted first attempt when it matches a new journal position and the sampling rules allow. |
 | `confirmBaseline(summary, attemptReceipt)` | Deprecated compatibility function. Validates inputs and upgrades the summary without adding baseline evidence. |
 | `assess(event, summary, policy, extraSignals?)` | `{ level, reasons }`, with level `ordinary`, `unusual`, or `alarming`. A disputed candidate is always `unusual`. |
 | `removeDisputed(summary, event)` | A new summary with matching evidence withdrawn. Supports older disputed events without moving the timestamp watermark. |
 | `advanceAttemptWatermark(summary, sequence)` | Migrates a legacy summary or raises the receipt watermark using a sequence from the application's attempt log. |
 | `advanceOperationWatermark(summary, sequence)` | Initializes or raises the operation watermark from the application's idempotency records. Raising it discards pending bindings. |
 | `advanceRequestWatermark(summary, sequence)` | Initializes or raises the request watermark from the trusted request source. Raising it discards pending bindings. |
+| `advanceEvidenceWatermark(summary, sequence)` | Initializes or raises the evidence watermark from the trusted operation journal. |
 | `withdrawalFilterStatus(summary)` | `{ generation, bitsSet, bitCount, saturated }` for monitoring withdrawal filter occupancy. |
 | `rotateWithdrawalGeneration(summary)` | A new summary that opens the next generation for new attempts and retires previous generations. |
 | `replay(events, policy)` | `{ levels, reasons }` counting each level and reason code. Scores each attempt against its prior history. |
 
 Use `{}` for the default policy. Events require `action`, `time` (integer Unix milliseconds), `timeZone` (IANA name such as `UTC`), and `outcome` (`accepted`, `refused`, or `disputed`). Recording and replay also require the original `attempt` receipt. Optional fields include `target`, `deviceId`, `place` (a coarse region label), `eventIdentity`, and up to 32 `tags`. Generation-zero events can still use a legacy `id` or omit the ID. Categorical fields are case-sensitive tokens of 1–128 ASCII letters, digits, or characters from `:_./=+-`. Use opaque or caller-hashed identifiers for private values. Coordinates and free text have no fields in the summary. Tags and raw zone names are discarded.
 
-**Bad input or a corrupt summary throws. Callers must treat an error as `unusual` and add that level's verification.** Store the summary as JSON and pass it back without editing it. Versions 1–8 remain readable. Writes emit version 9 and carry forward existing baseline samples. Version 8 pending bindings are discarded because they lack a request sequence. Use `removeDisputed` to withdraw known affected samples.
+**Bad input or a corrupt summary throws. Callers must treat an error as `unusual` and add that level's verification.** Store the summary as JSON and pass it back without editing it. Versions 1–9 remain readable. Writes emit version 10 and carry forward existing baseline samples. Version 8 pending bindings are discarded because they lack a request sequence. Use `removeDisputed` to withdraw known affected samples.
 
-At cutover, use the highest sequence already issued by each source. Versions 1–4 require `advanceAttemptWatermark` before mutation. Versions 1–7 also require `advanceOperationWatermark` before registering operations. Versions 1–8 require `advanceRequestWatermark` before registration. If introducing a sequence at cutover, initialize its watermark at zero and issue values only for genuinely new items in that source.
+At cutover, use the highest sequence already issued by each source. Versions 1–4 require `advanceAttemptWatermark` before mutation. Versions 1–7 also require `advanceOperationWatermark` before registering operations. Versions 1–8 require `advanceRequestWatermark` before registration. Versions 1–9 require `advanceEvidenceWatermark` before confirmation. If introducing a sequence at cutover, initialize its watermark at zero and issue values only for genuinely new items in that source.
 
 Give events unique IDs within each user's history and reuse the same ID for retries. A retry of a retained ID adds no evidence. Withdrawal removes all rows matching the ID. Without an ID, withdrawal removes every retained ID-less row matching the timestamp, action, target, device, place, and derived local hour and weekday. To withdraw an older event, pass the original event to `removeDisputed` or pass it with `outcome: "disputed"` to `summarize`. Either form preserves the existing timestamp watermark for an older event.
 
@@ -118,7 +121,7 @@ On a newly originated attempt, assign a unique opaque ID and persist `eventIdent
 
 A bound identity is required to record an attempt in a positive generation. A positive legacy stamp in either `generation` or `originGeneration` alone yields `unusual` with `unverified_event_generation` and adds no evidence. Migrate legacy positive-generation records using their original persisted ID and generation. An older event that was stored before receipts can still be withdrawn with `removeDisputed` if its original identity or ID-less fields match retained legacy evidence.
 
-`replay` starts with an empty baseline and counts assessments in processing order. Include `{ type: "register_operation", operation: original, requestSequence }` before the first attempt, `{ type: "confirm_operation", operation: original, requestSequence }` at confirmation, and `{ type: "rotate_withdrawal_generation" }` at each rotation. Legacy `confirm_baseline` markers and operation markers without a request sequence are validated and ignored. Disputes and control records do not increment counts. Replay skips suppressed attempts, and a later dispute leaves earlier tally entries intact.
+`replay` starts with an empty baseline and counts assessments in processing order. Include `{ type: "register_operation", operation: original, requestSequence }` before the first attempt, `{ type: "confirm_operation", operation: original, requestSequence, evidence }` at confirmation, and `{ type: "rotate_withdrawal_generation" }` at each rotation. Legacy confirmation markers without journal evidence and registration markers without a request sequence are validated and ignored. Disputes and control records do not increment counts. Replay skips suppressed attempts, and a later dispute leaves earlier tally entries intact.
 
 ## Scoring and policy
 

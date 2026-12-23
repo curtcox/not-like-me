@@ -1,5 +1,6 @@
 import type {
-  AttemptReceipt, CurrentSummary, Event, ExtraSignal, HistoryEntry, OperationOrigin, OperationSummary, Summary, Withdrawal,
+  AttemptReceipt, CurrentSummary, Event, ExtraSignal, HistoryEntry, OperationEvidence, OperationOrigin, OperationSummary,
+  RequestSummary, Summary, Withdrawal,
 } from "./types.js";
 import { mayContainId, WITHDRAWN_ID_WORDS } from "./withdrawn-ids.js";
 
@@ -27,6 +28,11 @@ export type PreparedEvent = HistoryEntry | (Omit<HistoryEntry, "outcome"> & {
 export interface PreparedInput {
   readonly event: PreparedEvent;
   readonly unverifiedGeneration?: number;
+}
+
+export interface PreparedEvidence {
+  readonly sequence: number;
+  readonly event: PreparedEvent & { readonly attempt: AttemptReceipt };
 }
 
 export function check(condition: unknown, field: string): asserts condition {
@@ -148,6 +154,17 @@ export function prepare(event: Event): PreparedInput {
   return { event: prepared };
 }
 
+export function prepareEvidence(evidence: OperationEvidence): PreparedEvidence {
+  record(evidence as unknown, "operation evidence");
+  fields(evidence, ["sequence", "event"], "operation evidence fields");
+  integer(evidence.sequence, 1, Number.MAX_SAFE_INTEGER, "evidence sequence");
+  const { event, unverifiedGeneration } = prepare(evidence.event);
+  const attempt = event.attempt;
+  check(attempt !== undefined && unverifiedGeneration === undefined && attempt.generation === (event.generation ?? 0)
+    && attempt.id === event.id, "evidence attempt identity");
+  return { sequence: evidence.sequence, event: { ...event, attempt } };
+}
+
 function validateEntryData(value: Record<string, unknown>, generation: number, attemptThrough: number): void {
   identity(value);
   integer(value.time, -MAX_TIME, MAX_TIME, "summary entry time");
@@ -223,14 +240,15 @@ function validateWithdrawals(summary: Exclude<Summary, { version: 1 }>, generati
 export function validateSummary(summary: Summary | undefined): void {
   if (summary === undefined) return;
   record(summary as unknown, "summary");
-  check([1, 2, 3, 4, 5, 6, 7, 8, 9].includes(summary.version), "summary version");
+  check([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].includes(summary.version), "summary version");
   const commonFields = ["version", "through", "baseline", "recent"];
   if (summary.version !== 1) commonFields.push("withdrawals", "recentTruncatedThrough");
   if (summary.version >= 3) commonFields.push("withdrawnIds", "anonymousWithdrawalOverflow");
   if (summary.version >= 4) commonFields.push("generation");
   if (summary.version >= 5) commonFields.push("attemptThrough");
-  if (summary.version === 8 || summary.version === 9) commonFields.push("operationThrough", "pendingOperations");
-  if (summary.version === 9) commonFields.push("requestThrough");
+  if (summary.version >= 8) commonFields.push("operationThrough", "pendingOperations");
+  if (summary.version >= 9) commonFields.push("requestThrough");
+  if (summary.version === 10) commonFields.push("evidenceThrough");
   fields(summary, commonFields, "summary fields");
   const generation = "generation" in summary ? summary.generation : 0;
   const attemptThrough = "attemptThrough" in summary ? summary.attemptThrough : 0;
@@ -289,12 +307,15 @@ export function validateSummary(summary: Summary | undefined): void {
     }
     validateWithdrawals(summary, generation, attemptThrough);
   }
-  if (summary.version === 8 || summary.version === 9) validatePendingOperations(summary);
+  if (summary.version === 8 || summary.version === 9 || summary.version === 10) validatePendingOperations(summary);
+  if (summary.version === 10 && summary.evidenceThrough !== undefined) {
+    integer(summary.evidenceThrough, 0, Number.MAX_SAFE_INTEGER, "evidence watermark");
+  }
 }
 
-function validatePendingOperations(summary: OperationSummary | CurrentSummary): void {
+function validatePendingOperations(summary: OperationSummary | RequestSummary | CurrentSummary): void {
   const through = summary.operationThrough;
-  const requestThrough = summary.version === 9 ? summary.requestThrough : undefined;
+  const requestThrough = summary.version !== 8 ? summary.requestThrough : undefined;
   if (through !== undefined) integer(through, 0, Number.MAX_SAFE_INTEGER, "operation watermark");
   if (requestThrough !== undefined) integer(requestThrough, 0, Number.MAX_SAFE_INTEGER, "request watermark");
   check(Array.isArray(summary.pendingOperations) && summary.pendingOperations.length <= PENDING_OPERATION_LIMIT,
@@ -303,7 +324,7 @@ function validatePendingOperations(summary: OperationSummary | CurrentSummary): 
   let previousRequest = 0;
   const attempts = new Set<number>();
   for (const pending of summary.pendingOperations) {
-    if (summary.version === 9) {
+    if (summary.version !== 8) {
       record(pending, "pending operation");
       fields(pending, ["sequence", "attempt", "time", "requestSequence"], "pending operation fields");
       validateOperationData(pending);

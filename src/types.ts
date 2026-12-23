@@ -40,6 +40,13 @@ export interface Event {
   readonly attempt?: AttemptReceipt;
 }
 
+/** Original observation from a trusted operation journal independent of the request producer. */
+export interface OperationEvidence {
+  /** Increasing per-user journal position. Copies of an observation retain this position. */
+  readonly sequence: number;
+  readonly event: Event;
+}
+
 export interface HistoryEntry {
   readonly action: string;
   readonly target?: string;
@@ -129,8 +136,7 @@ interface PendingOperation extends OperationOrigin {
   readonly requestSequence: number;
 }
 
-export interface CurrentSummary extends SequencedWithdrawalHistory {
-  readonly version: 9;
+interface RequestWithdrawalHistory extends SequencedWithdrawalHistory {
   /** Highest registered operation sequence. Undefined until a legacy summary is migrated. */
   readonly operationThrough?: number;
   /** Highest consumed sequence from the original request source, independent of idempotency records. */
@@ -138,9 +144,19 @@ export interface CurrentSummary extends SequencedWithdrawalHistory {
   readonly pendingOperations: readonly PendingOperation[];
 }
 
+export interface RequestSummary extends RequestWithdrawalHistory {
+  readonly version: 9;
+}
+
+export interface CurrentSummary extends RequestWithdrawalHistory {
+  readonly version: 10;
+  /** Highest consumed operation journal position. Undefined until a legacy summary is migrated. */
+  readonly evidenceThrough?: number;
+}
+
 /** Versioned JSON data owned by the caller. Pass it back without editing its fields. */
 export type Summary = LegacySummary | PreviousSummary | FilteredSummary | GenerationalSummary | SequencedSummary
-  | ConfirmationSummary | FrozenSummary | OperationSummary | CurrentSummary;
+  | ConfirmationSummary | FrozenSummary | OperationSummary | RequestSummary | CurrentSummary;
 
 export interface WithdrawalFilterStatus {
   readonly generation: number;
@@ -153,7 +169,8 @@ export type ReplayEntry = Event
   | { readonly type: "rotate_withdrawal_generation" }
   | { readonly type: "confirm_baseline"; readonly attempt: AttemptReceipt }
   | { readonly type: "register_operation"; readonly operation: OperationOrigin; readonly requestSequence?: number }
-  | { readonly type: "confirm_operation"; readonly operation: OperationOrigin; readonly requestSequence?: number };
+  | { readonly type: "confirm_operation"; readonly operation: OperationOrigin; readonly requestSequence?: number;
+      readonly evidence?: OperationEvidence };
 
 export type WeightedReasonCode =
   | "first_action"
