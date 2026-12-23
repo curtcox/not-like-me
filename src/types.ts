@@ -119,16 +119,28 @@ export interface FrozenSummary extends SequencedWithdrawalHistory {
   readonly version: 7;
 }
 
-export interface CurrentSummary extends SequencedWithdrawalHistory {
+export interface OperationSummary extends SequencedWithdrawalHistory {
   readonly version: 8;
-  /** Highest registered operation sequence. Undefined until a legacy summary is migrated. */
   readonly operationThrough?: number;
   readonly pendingOperations: readonly OperationOrigin[];
 }
 
+interface PendingOperation extends OperationOrigin {
+  readonly requestSequence: number;
+}
+
+export interface CurrentSummary extends SequencedWithdrawalHistory {
+  readonly version: 9;
+  /** Highest registered operation sequence. Undefined until a legacy summary is migrated. */
+  readonly operationThrough?: number;
+  /** Highest consumed sequence from the original request source, independent of idempotency records. */
+  readonly requestThrough?: number;
+  readonly pendingOperations: readonly PendingOperation[];
+}
+
 /** Versioned JSON data owned by the caller. Pass it back without editing its fields. */
 export type Summary = LegacySummary | PreviousSummary | FilteredSummary | GenerationalSummary | SequencedSummary
-  | ConfirmationSummary | FrozenSummary | CurrentSummary;
+  | ConfirmationSummary | FrozenSummary | OperationSummary | CurrentSummary;
 
 export interface WithdrawalFilterStatus {
   readonly generation: number;
@@ -140,8 +152,8 @@ export interface WithdrawalFilterStatus {
 export type ReplayEntry = Event
   | { readonly type: "rotate_withdrawal_generation" }
   | { readonly type: "confirm_baseline"; readonly attempt: AttemptReceipt }
-  | { readonly type: "register_operation"; readonly operation: OperationOrigin }
-  | { readonly type: "confirm_operation"; readonly operation: OperationOrigin };
+  | { readonly type: "register_operation"; readonly operation: OperationOrigin; readonly requestSequence?: number }
+  | { readonly type: "confirm_operation"; readonly operation: OperationOrigin; readonly requestSequence?: number };
 
 export type WeightedReasonCode =
   | "first_action"

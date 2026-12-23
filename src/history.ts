@@ -51,16 +51,19 @@ export function currentHistory(summary: Summary | undefined, time: number): Curr
     : rememberIds(undefined, withdrawals.flatMap(entry => "id" in entry ? [entry.id] : []));
   const recent = summary?.version === 6 ? summary.recent.map(({ baselineConfirmed: _confirmation, ...entry }) => entry)
     : summary?.recent ?? [];
-  const operationThrough = summary === undefined ? 0 : summary.version === 8 ? summary.operationThrough : undefined;
+  const operationThrough = summary === undefined ? 0
+    : summary.version === 8 || summary.version === 9 ? summary.operationThrough : undefined;
+  const requestThrough = summary === undefined ? 0 : summary.version === 9 ? summary.requestThrough : undefined;
   return {
-    version: 8,
+    version: 9,
     generation: activeGeneration(summary),
     attemptThrough: attemptWatermark(summary),
     through,
     baseline: summary?.baseline.filter(entry => utcDay(through) - utcDay(entry.time) < BASELINE_DAYS) ?? [],
     recent: recent.filter(entry => through - entry.time <= RECENT_DAYS * DAY),
     ...(operationThrough === undefined ? {} : { operationThrough }),
-    pendingOperations: summary?.version === 8
+    ...(requestThrough === undefined ? {} : { requestThrough }),
+    pendingOperations: summary?.version === 9
       ? summary.pendingOperations.filter(operation => through - operation.time <= RECENT_DAYS * DAY) : [],
     withdrawals: withdrawals.filter(withdrawal =>
       "id" in withdrawal ? utcDay(through) - utcDay(withdrawal.at) < BASELINE_DAYS : withdrawal.at === through),

@@ -62,3 +62,9 @@
 - [x] Restore learning from operations registered before their first attempt ^operation-learning
 - [x] Verify new-user learning, reissued retries, and migration ^operation-regressions after:operation-learning
 - [x] Verify locally and push to main ^operation-delivery after:operation-regressions
+
+## Recreated idempotency records
+
+- [x] Reproduce baseline learning with a replacement idempotency record ^request-reproduction
+- [x] Bind admission to the original request sequence independently of backend records ^request-admission after:request-reproduction
+- [x] Verify new-user learning and retry regressions, then push to main ^request-delivery after:request-admission

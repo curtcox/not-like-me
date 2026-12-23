@@ -2,23 +2,25 @@ import { sameReceipt } from "./history.js";
 import type { CurrentSummary, OperationOrigin } from "./types.js";
 import { check, DAILY_SAMPLES, DAY, PENDING_OPERATION_LIMIT, utcDay } from "./validation.js";
 
-export function bindOperation(summary: CurrentSummary, origin: OperationOrigin): CurrentSummary {
+export function bindOperation(summary: CurrentSummary, origin: OperationOrigin, requestSequence: number): CurrentSummary {
   check(summary.operationThrough !== undefined, "operation watermark initialization");
-  if (origin.sequence <= summary.operationThrough) return summary;
+  check(summary.requestThrough !== undefined, "request watermark initialization");
+  if (origin.sequence <= summary.operationThrough || requestSequence <= summary.requestThrough) return summary;
   check(origin.attempt.generation <= summary.generation, "future operation generation");
 
-  const reserved = { ...summary, operationThrough: origin.sequence };
+  const reserved = { ...summary, operationThrough: origin.sequence, requestThrough: requestSequence };
   if (origin.attempt.generation !== summary.generation || origin.attempt.sequence <= summary.attemptThrough
     || summary.pendingOperations.some(operation => operation.attempt.sequence === origin.attempt.sequence)) return reserved;
   check(origin.time >= summary.through, "operation chronology");
 
-  const operation = { sequence: origin.sequence, time: origin.time, attempt: { ...origin.attempt } };
+  const operation = { sequence: origin.sequence, time: origin.time, attempt: { ...origin.attempt }, requestSequence };
   return { ...reserved, pendingOperations: [...summary.pendingOperations.slice(1 - PENDING_OPERATION_LIMIT), operation] };
 }
 
-export function admitOperation(summary: CurrentSummary, confirmation: OperationOrigin): CurrentSummary {
+export function admitOperation(summary: CurrentSummary, confirmation: OperationOrigin, requestSequence: number): CurrentSummary {
   const pending = summary.pendingOperations.find(operation => operation.sequence === confirmation.sequence);
-  if (pending === undefined || pending.time !== confirmation.time || !sameReceipt(pending.attempt, confirmation.attempt)) {
+  if (pending === undefined || pending.requestSequence !== requestSequence || pending.time !== confirmation.time
+    || !sameReceipt(pending.attempt, confirmation.attempt)) {
     return summary;
   }
 

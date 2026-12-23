@@ -19,8 +19,9 @@ export { createEventIdentity } from "./validation.js";
 
 export type {
   Assessment, AttemptReceipt, ConfirmationSummary, CurrentSummary, Event, Expectations, ExtraSignal, FilteredSummary,
-  FrozenSummary, GenerationalSummary, HistoryEntry, LegacySummary, Level, OperationOrigin, Outcome, Policy, PreviousSummary,
-  Reason, RecentEntry, ReplayEntry, ReplayReport, SequencedSummary, Summary, WeightedReasonCode, Withdrawal, WithdrawalFilterStatus,
+  FrozenSummary, GenerationalSummary, HistoryEntry, LegacySummary, Level, OperationOrigin, OperationSummary, Outcome,
+  Policy, PreviousSummary, Reason, RecentEntry, ReplayEntry, ReplayReport, SequencedSummary, Summary, WeightedReasonCode,
+  Withdrawal, WithdrawalFilterStatus,
 } from "./types.js";
 
 /** Record an attempt for risk signals. Use undefined before the first event. */
@@ -84,19 +85,21 @@ export function confirmBaseline(summary: Summary, attempt: AttemptReceipt): Curr
   return currentHistory(summary, summary.through);
 }
 
-/** Bind a genuinely new operation from a trusted idempotency record before recording its first attempt. */
-export function registerOperation(summary: Summary | undefined, origin: OperationOrigin): CurrentSummary {
+/** Bind an operation to a sequence supplied by the original request source before recording the attempt. */
+export function registerOperation(summary: Summary | undefined, origin: OperationOrigin, requestSequence: number): CurrentSummary {
   validateSummary(summary);
   validateOperationOrigin(origin);
-  return bindOperation(currentHistory(summary, summary?.through ?? origin.time), origin);
+  integer(requestSequence, 1, Number.MAX_SAFE_INTEGER, "request sequence");
+  return bindOperation(currentHistory(summary, summary?.through ?? origin.time), origin, requestSequence);
 }
 
 /** Confirm only the retained first attempt bound to the operation at registration. */
-export function confirmOperation(summary: Summary, origin: OperationOrigin): CurrentSummary {
+export function confirmOperation(summary: Summary, origin: OperationOrigin, requestSequence: number): CurrentSummary {
   validateSummary(summary);
   check(summary !== undefined, "summary");
   validateOperationOrigin(origin);
-  return admitOperation(currentHistory(summary, summary.through), origin);
+  integer(requestSequence, 1, Number.MAX_SAFE_INTEGER, "request sequence");
+  return admitOperation(currentHistory(summary, summary.through), origin, requestSequence);
 }
 
 /** Seed the operation watermark at cutover or retire pending operations through a trusted sequence. */
@@ -107,6 +110,16 @@ export function advanceOperationWatermark(summary: Summary, sequence: number): C
   integer(sequence, history.operationThrough ?? 0, Number.MAX_SAFE_INTEGER, "operation watermark");
   if (sequence === history.operationThrough) return history;
   return { ...history, operationThrough: sequence, pendingOperations: [] };
+}
+
+/** Seed or raise the original request watermark using the request source's own sequence. */
+export function advanceRequestWatermark(summary: Summary, sequence: number): CurrentSummary {
+  validateSummary(summary);
+  check(summary !== undefined && summary.version >= 5, "legacy attempt watermark migration");
+  const history = currentHistory(summary, summary.through);
+  integer(sequence, history.requestThrough ?? 0, Number.MAX_SAFE_INTEGER, "request watermark");
+  if (sequence === history.requestThrough) return history;
+  return { ...history, requestThrough: sequence, pendingOperations: [] };
 }
 
 /** Withdraw matching retained evidence without advancing the summary's watermark. */
@@ -146,11 +159,11 @@ export function rotateWithdrawalGeneration(summary: Summary): CurrentSummary {
   validateSummary(summary);
   check(summary !== undefined, "summary");
   check(summary.version >= 5, "legacy attempt watermark migration");
-  const { generation, through, baseline, recent, recentTruncatedThrough, attemptThrough, operationThrough } =
+  const { generation, through, baseline, recent, recentTruncatedThrough, attemptThrough, operationThrough, requestThrough } =
     currentHistory(summary, summary.through);
   check(generation < Number.MAX_SAFE_INTEGER, "generation limit");
   return {
-    version: 8,
+    version: 9,
     generation: generation + 1,
     through,
     attemptThrough,
@@ -158,6 +171,7 @@ export function rotateWithdrawalGeneration(summary: Summary): CurrentSummary {
     recent,
     withdrawals: [],
     ...(operationThrough === undefined ? {} : { operationThrough }),
+    ...(requestThrough === undefined ? {} : { requestThrough }),
     pendingOperations: [],
     ...(recentTruncatedThrough === undefined ? {} : { recentTruncatedThrough }),
   };
@@ -172,15 +186,17 @@ export function replay(events: readonly ReplayEntry[], policy: Policy): ReplayRe
   let summary: CurrentSummary | undefined;
   for (const event of events) {
     if (event !== null && typeof event === "object" && "type" in event) {
-      if (event.type === "register_operation") {
-        fields(event, ["type", "operation"], "replay operation fields");
-        summary = registerOperation(summary, event.operation);
-        continue;
-      }
-      if (event.type === "confirm_operation") {
-        fields(event, ["type", "operation"], "replay operation fields");
-        check(summary !== undefined, "replay operation confirmation");
-        summary = confirmOperation(summary, event.operation);
+      if (event.type === "register_operation" || event.type === "confirm_operation") {
+        fields(event, ["type", "operation", "requestSequence"], "replay operation fields");
+        if (event.requestSequence === undefined) {
+          // Older logs have no independent request provenance.
+          validateOperationOrigin(event.operation);
+        } else if (event.type === "register_operation") {
+          summary = registerOperation(summary, event.operation, event.requestSequence);
+        } else {
+          check(summary !== undefined, "replay operation confirmation");
+          summary = confirmOperation(summary, event.operation, event.requestSequence);
+        }
         continue;
       }
       if (event.type === "confirm_baseline") {
