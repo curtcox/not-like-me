@@ -2,13 +2,16 @@ import {
   attemptStatus, currentHistory, generationStatus, isRepeated, isWithdrawn, possiblyWithdrawn,
   recordAttempt, requireChronology, withdrawAttempt,
 } from "./history.js";
+import { admitOperation, bindOperation } from "./operations.js";
 import { resolvePolicy } from "./policy.js";
 import { score } from "./scoring.js";
 import type {
-  Assessment, AttemptReceipt, CurrentSummary, Event, ExtraSignal, Policy, ReplayEntry, ReplayReport, Summary,
+  Assessment, AttemptReceipt, CurrentSummary, Event, ExtraSignal, OperationOrigin, Policy, ReplayEntry, ReplayReport, Summary,
   WithdrawalFilterStatus,
 } from "./types.js";
-import { check, fields, integer, prepare, validateAttempt, validateSignals, validateSummary } from "./validation.js";
+import {
+  check, fields, integer, prepare, validateAttempt, validateOperationOrigin, validateSignals, validateSummary,
+} from "./validation.js";
 import type { PreparedInput } from "./validation.js";
 import { countSetBits, WITHDRAWN_ID_BITS } from "./withdrawn-ids.js";
 
@@ -16,8 +19,8 @@ export { createEventIdentity } from "./validation.js";
 
 export type {
   Assessment, AttemptReceipt, ConfirmationSummary, CurrentSummary, Event, Expectations, ExtraSignal, FilteredSummary,
-  GenerationalSummary, HistoryEntry, LegacySummary, Level, Outcome, Policy, PreviousSummary, Reason, RecentEntry,
-  ReplayEntry, ReplayReport, SequencedSummary, Summary, WeightedReasonCode, Withdrawal, WithdrawalFilterStatus,
+  FrozenSummary, GenerationalSummary, HistoryEntry, LegacySummary, Level, OperationOrigin, Outcome, Policy, PreviousSummary,
+  Reason, RecentEntry, ReplayEntry, ReplayReport, SequencedSummary, Summary, WeightedReasonCode, Withdrawal, WithdrawalFilterStatus,
 } from "./types.js";
 
 /** Record an attempt for risk signals. Use undefined before the first event. */
@@ -81,6 +84,31 @@ export function confirmBaseline(summary: Summary, attempt: AttemptReceipt): Curr
   return currentHistory(summary, summary.through);
 }
 
+/** Bind a genuinely new operation from a trusted idempotency record before recording its first attempt. */
+export function registerOperation(summary: Summary | undefined, origin: OperationOrigin): CurrentSummary {
+  validateSummary(summary);
+  validateOperationOrigin(origin);
+  return bindOperation(currentHistory(summary, summary?.through ?? origin.time), origin);
+}
+
+/** Confirm only the retained first attempt bound to the operation at registration. */
+export function confirmOperation(summary: Summary, origin: OperationOrigin): CurrentSummary {
+  validateSummary(summary);
+  check(summary !== undefined, "summary");
+  validateOperationOrigin(origin);
+  return admitOperation(currentHistory(summary, summary.through), origin);
+}
+
+/** Seed the operation watermark at cutover or retire pending operations through a trusted sequence. */
+export function advanceOperationWatermark(summary: Summary, sequence: number): CurrentSummary {
+  validateSummary(summary);
+  check(summary !== undefined && summary.version >= 5, "legacy attempt watermark migration");
+  const history = currentHistory(summary, summary.through);
+  integer(sequence, history.operationThrough ?? 0, Number.MAX_SAFE_INTEGER, "operation watermark");
+  if (sequence === history.operationThrough) return history;
+  return { ...history, operationThrough: sequence, pendingOperations: [] };
+}
+
 /** Withdraw matching retained evidence without advancing the summary's watermark. */
 export function removeDisputed(summary: Summary, event: Event): CurrentSummary {
   validateSummary(summary);
@@ -118,16 +146,19 @@ export function rotateWithdrawalGeneration(summary: Summary): CurrentSummary {
   validateSummary(summary);
   check(summary !== undefined, "summary");
   check(summary.version >= 5, "legacy attempt watermark migration");
-  const { generation, through, baseline, recent, recentTruncatedThrough, attemptThrough } = currentHistory(summary, summary.through);
+  const { generation, through, baseline, recent, recentTruncatedThrough, attemptThrough, operationThrough } =
+    currentHistory(summary, summary.through);
   check(generation < Number.MAX_SAFE_INTEGER, "generation limit");
   return {
-    version: 7,
+    version: 8,
     generation: generation + 1,
     through,
     attemptThrough,
     baseline,
     recent,
     withdrawals: [],
+    ...(operationThrough === undefined ? {} : { operationThrough }),
+    pendingOperations: [],
     ...(recentTruncatedThrough === undefined ? {} : { recentTruncatedThrough }),
   };
 }
@@ -141,6 +172,17 @@ export function replay(events: readonly ReplayEntry[], policy: Policy): ReplayRe
   let summary: CurrentSummary | undefined;
   for (const event of events) {
     if (event !== null && typeof event === "object" && "type" in event) {
+      if (event.type === "register_operation") {
+        fields(event, ["type", "operation"], "replay operation fields");
+        summary = registerOperation(summary, event.operation);
+        continue;
+      }
+      if (event.type === "confirm_operation") {
+        fields(event, ["type", "operation"], "replay operation fields");
+        check(summary !== undefined, "replay operation confirmation");
+        summary = confirmOperation(summary, event.operation);
+        continue;
+      }
       if (event.type === "confirm_baseline") {
         fields(event, ["type", "attempt"], "replay confirmation fields");
         check(summary !== undefined, "replay confirmation");

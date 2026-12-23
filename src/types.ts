@@ -9,6 +9,14 @@ export interface AttemptReceipt {
   readonly id?: string;
 }
 
+/** Stable operation sequence and first-attempt receipt from the application's idempotency record. */
+export interface OperationOrigin {
+  readonly sequence: number;
+  readonly attempt: AttemptReceipt;
+  /** Original attempt timestamp, in integer Unix milliseconds. */
+  readonly time: number;
+}
+
 export interface Event {
   readonly action: string;
   readonly target?: string;
@@ -107,13 +115,20 @@ export interface ConfirmationSummary extends SequencedWithdrawalHistory {
   readonly recent: readonly RecentEntry[];
 }
 
-export interface CurrentSummary extends SequencedWithdrawalHistory {
+export interface FrozenSummary extends SequencedWithdrawalHistory {
   readonly version: 7;
+}
+
+export interface CurrentSummary extends SequencedWithdrawalHistory {
+  readonly version: 8;
+  /** Highest registered operation sequence. Undefined until a legacy summary is migrated. */
+  readonly operationThrough?: number;
+  readonly pendingOperations: readonly OperationOrigin[];
 }
 
 /** Versioned JSON data owned by the caller. Pass it back without editing its fields. */
 export type Summary = LegacySummary | PreviousSummary | FilteredSummary | GenerationalSummary | SequencedSummary
-  | ConfirmationSummary | CurrentSummary;
+  | ConfirmationSummary | FrozenSummary | CurrentSummary;
 
 export interface WithdrawalFilterStatus {
   readonly generation: number;
@@ -124,7 +139,9 @@ export interface WithdrawalFilterStatus {
 
 export type ReplayEntry = Event
   | { readonly type: "rotate_withdrawal_generation" }
-  | { readonly type: "confirm_baseline"; readonly attempt: AttemptReceipt };
+  | { readonly type: "confirm_baseline"; readonly attempt: AttemptReceipt }
+  | { readonly type: "register_operation"; readonly operation: OperationOrigin }
+  | { readonly type: "confirm_operation"; readonly operation: OperationOrigin };
 
 export type WeightedReasonCode =
   | "first_action"

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  advanceAttemptWatermark, assess, confirmBaseline, createEventIdentity, removeDisputed, replay,
-  rotateWithdrawalGeneration, summarize, withdrawalFilterStatus,
+  advanceAttemptWatermark, advanceOperationWatermark, assess, confirmBaseline, confirmOperation, createEventIdentity,
+  registerOperation, removeDisputed, replay, rotateWithdrawalGeneration, summarize, withdrawalFilterStatus,
 } from "not-like-me";
 
 const MINUTE = 60_000;
@@ -241,7 +241,7 @@ test("invalid events, policies, signals, chronology, and corrupt summaries throw
     assert.throws(() => assess(candidate, summary, {}, [{ code: "extra:test", text: "Test signal.", weight }]));
   }
   for (const bad of [
-    null, { ...summary, version: 8 }, { ...summary, through: NaN }, { ...summary, recent: Array(129).fill(summary.recent[0]) },
+    null, { ...summary, version: 9 }, { ...summary, through: NaN }, { ...summary, recent: Array(129).fill(summary.recent[0]) },
     { ...summary, baseline: [{ ...summary.baseline[0], outcome: "refused" }] },
     { ...summary, baseline: [summary.baseline[0], summary.baseline[0]] },
     { ...summary, recent: [{ ...summary.recent[0], hour: 24 }] },
@@ -380,7 +380,7 @@ test("version 1 summaries remain usable and a full legacy ledger is treated cons
   const candidate = event(START + 7 * DAY);
   assert.deepEqual(assess(candidate, legacy, {}), assess(candidate, current, {}));
   const migrated = summarize(advanceAttemptWatermark(legacy, current.attemptThrough), candidate);
-  assert.equal(migrated.version, 7);
+  assert.equal(migrated.version, 8);
   assert.deepEqual(migrated.withdrawals, []);
   const recentEntry = summarize(undefined, event(candidate.time, {
     action: "example:report:refresh",
@@ -458,7 +458,7 @@ test("migration remembers a version 2 withdrawal even when its exact record expi
   };
   const later = event(time + 60 * DAY);
   const migrated = summarize(advanceAttemptWatermark(legacy, original.attempt.sequence), later);
-  assert.equal(migrated.version, 7);
+  assert.equal(migrated.version, 8);
   assert.deepEqual(migrated.withdrawals, []);
   assert.equal(migrated.withdrawnIds.length, 512);
   assert.deepEqual(summarize(migrated, { ...original, time: later.time }), migrated);
@@ -794,11 +794,12 @@ test("version 6 migration retains existing baseline samples and discards confirm
   const prior = regularHistory();
   const attempt = event(START + 39 * DAY);
   const observed = summarize(prior, attempt);
-  const legacy = { ...observed, version: 6, recent: [{ ...observed.recent[0], baselineConfirmed: true }] };
+  const { operationThrough: _watermark, pendingOperations: _pending, ...existing } = observed;
+  const legacy = { ...existing, version: 6, recent: [{ ...observed.recent[0], baselineConfirmed: true }] };
   const candidate = event(START + 40 * DAY);
   assert.ok(codes(assess(candidate, legacy, {})).includes("long_gap"));
   const migrated = confirmBaseline(legacy, attempt.attempt);
-  assert.deepEqual(migrated, observed);
+  assert.deepEqual(advanceOperationWatermark(migrated, 0), observed);
   assert.deepEqual(migrated.baseline, prior.baseline);
   assert.equal(migrated.recent[0].baselineConfirmed, undefined);
 });
@@ -851,5 +852,138 @@ test("mistaken confirmations cannot repopulate an expired baseline", () => {
   const next = event(retry.time + DAY);
   assert.deepEqual(assess(next, confirmed, { minHistoryDays: 1 }), {
     level: "unusual", reasons: [{ code: "not_enough_history", text: "not enough history", weight: 0 }],
+  });
+});
+
+function operation(sequence, attempt) {
+  return { sequence, time: attempt.time, attempt: attempt.attempt };
+}
+
+test("genuinely new registered operations warm a new user's baseline", () => {
+  let summary;
+  for (let day = 0; day < 5; day++) {
+    const first = event(START + day * DAY, { id: `event-first-${day}` });
+    const origin = operation(day + 1, first);
+    const registered = registerOperation(summary, origin);
+    const observed = summarize(registered, first);
+    assert.equal(observed.baseline.length, day);
+    summary = confirmOperation(observed, origin);
+    assert.equal(summary.baseline.length, day + 1);
+    assert.deepEqual(confirmOperation(summary, origin), summary);
+  }
+  const next = event(START + 7 * DAY);
+  assert.deepEqual(assess(next, JSON.parse(JSON.stringify(summary)), {}), { level: "ordinary", reasons: [] });
+});
+
+test("re-registering and confirming a reminted retry cannot replace a pending original", () => {
+  const first = event(START, { id: "event-genuine-birch" });
+  const origin = operation(1, first);
+  const observed = summarize(registerOperation(undefined, origin), first);
+  const retry = event(START + DAY, { id: "event-reminted-birch" });
+  const wrong = operation(origin.sequence, retry);
+  assert.deepEqual(registerOperation(observed, wrong), observed);
+  const withRetry = summarize(observed, retry);
+  assert.deepEqual(confirmOperation(withRetry, wrong), withRetry);
+  const completed = confirmOperation(withRetry, origin);
+  assert.deepEqual(completed.baseline.map(entry => entry.id), [first.id]);
+  assert.deepEqual(confirmOperation(completed, wrong), completed);
+  assert.equal(completed.pendingOperations.length, 0);
+});
+
+test("a disputed operation stays consumed after rotation and expiry", () => {
+  const first = event(START, { id: "event-disputed-oak" });
+  const origin = operation(1, first);
+  const completed = confirmOperation(summarize(registerOperation(undefined, origin), first), origin);
+  const removed = rotateWithdrawalGeneration(removeDisputed(completed, first));
+  const retry = event(START + 61 * DAY, { eventIdentity: createEventIdentity(1, "event-reminted-oak") });
+  const observed = summarize(removed, retry);
+  const wrong = operation(origin.sequence, retry);
+  assert.equal(observed.operationThrough, origin.sequence);
+  assert.deepEqual(registerOperation(observed, wrong), observed);
+  assert.deepEqual(confirmOperation(observed, wrong), observed);
+  assert.deepEqual(observed.baseline, []);
+});
+
+test("a dispute before the first outcome cancels the original binding", () => {
+  const first = event(START, { id: "event-unfinished-fir" });
+  const origin = operation(1, first);
+  const registered = registerOperation(undefined, origin);
+  const disputed = summarize(registered, { ...first, outcome: "disputed" });
+  assert.equal(disputed.operationThrough, 1);
+  assert.deepEqual(disputed.pendingOperations, []);
+  const retry = event(START + DAY, { id: "event-unfinished-fir-copy" });
+  const reminted = operation(1, retry);
+  const observed = summarize(registerOperation(disputed, reminted), retry);
+  assert.deepEqual(confirmOperation(observed, reminted), observed);
+  assert.deepEqual(confirmOperation(observed, origin).baseline, []);
+});
+
+test("expiry and capacity cannot make a pending operation sequence available for re-registration", () => {
+  const first = event(START, { id: "event-pending-elm" });
+  const original = operation(1, first);
+  let summary = registerOperation(undefined, original);
+  for (let sequence = 2; sequence <= 129; sequence++) {
+    const candidate = event(START, { id: `event-pending-${sequence}` });
+    summary = registerOperation(summary, operation(sequence, candidate));
+  }
+  assert.equal(summary.pendingOperations.length, 128);
+  assert.ok(summary.pendingOperations.every(item => item.sequence !== original.sequence));
+  assert.deepEqual(registerOperation(summary, original), summary);
+
+  const latest = event(START + 8 * DAY, { id: "event-expired-linden" });
+  const expired = summarize(summary, latest);
+  assert.equal(expired.operationThrough, 129);
+  assert.deepEqual(expired.pendingOperations, []);
+  assert.deepEqual(registerOperation(expired, operation(129, latest)), expired);
+  assert.deepEqual(confirmOperation(expired, original), expired);
+});
+
+test("only original accepted outcomes can enter the baseline, even if confirmations arrive late", () => {
+  const first = event(START, { id: "event-oak" });
+  const near = event(START + HOUR, { id: "event-cypress" });
+  const refused = event(START + 2 * HOUR, { id: "event-pine-refused", outcome: "refused" });
+  let summary;
+  for (const [index, item] of [first, near, refused].entries()) {
+    summary = summarize(registerOperation(summary, operation(index + 1, item)), item);
+  }
+  summary = confirmOperation(summary, operation(3, refused));
+  summary = confirmOperation(summary, operation(2, near));
+  summary = confirmOperation(summary, operation(1, first));
+  assert.deepEqual(summary.baseline.map(entry => entry.id), [near.id]);
+  assert.deepEqual(summary.pendingOperations, []);
+});
+
+test("legacy summaries require a trusted operation cutover watermark before registering", () => {
+  const current = regularHistory();
+  const { operationThrough: _watermark, pendingOperations: _pending, ...previous } = current;
+  const legacy = { ...previous, version: 7 };
+  const origin = event(START + 7 * DAY, { id: "event-cutover-rowan", action: DELETE });
+  assert.throws(() => registerOperation(legacy, operation(6, origin)), /operation watermark initialization/);
+  const migrated = advanceOperationWatermark(legacy, 5);
+  assert.deepEqual(registerOperation(migrated, operation(5, origin)), migrated);
+  assert.throws(() => advanceOperationWatermark(migrated, 4), /operation watermark/);
+
+  const accepted = summarize(registerOperation(migrated, operation(6, origin)), origin);
+  assert.equal(confirmOperation(accepted, operation(6, origin)).baseline.at(-1).id, origin.id);
+  assert.throws(() => confirmOperation({ ...accepted, operationThrough: 5 }, operation(6, origin)), /pending operation sequence/);
+});
+
+test("replay learns from registered original attempts and ignores mistaken retry confirmations", () => {
+  const original = event(START, { id: "event-replay-original" });
+  const retry = event(START + DAY, { id: "event-replay-reminted", action: DELETE });
+  const next = event(START + 2 * DAY);
+  const origin = operation(1, original);
+  const wrong = operation(1, retry);
+  const stream = [
+    { type: "register_operation", operation: origin }, original,
+    { type: "register_operation", operation: wrong }, retry,
+    { type: "confirm_operation", operation: wrong },
+  ];
+  const policy = { minHistoryDays: 1 };
+  assert.deepEqual(replay([...stream, next], policy), {
+    levels: { ordinary: 0, unusual: 3, alarming: 0 }, reasons: { not_enough_history: 3 },
+  });
+  assert.deepEqual(replay([...stream, { type: "confirm_operation", operation: origin }, next], policy), {
+    levels: { ordinary: 1, unusual: 2, alarming: 0 }, reasons: { not_enough_history: 2 },
   });
 });

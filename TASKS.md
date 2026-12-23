@@ -56,3 +56,9 @@
 - [x] Reproduce learning when the operation record also confirms the stale retry ^misconfirmation-review
 - [x] Disable baseline additions through intake, confirmation, and replay ^misconfirmation-fix after:misconfirmation-review
 - [x] Verify regressions and push to main ^misconfirmation-delivery after:misconfirmation-fix
+
+## Operation-bound learning
+
+- [x] Restore learning from operations registered before their first attempt ^operation-learning
+- [x] Verify new-user learning, reissued retries, and migration ^operation-regressions after:operation-learning
+- [x] Verify locally and push to main ^operation-delivery after:operation-regressions

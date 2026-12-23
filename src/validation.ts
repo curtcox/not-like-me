@@ -1,4 +1,6 @@
-import type { AttemptReceipt, Event, ExtraSignal, HistoryEntry, Summary, Withdrawal } from "./types.js";
+import type {
+  AttemptReceipt, CurrentSummary, Event, ExtraSignal, HistoryEntry, OperationOrigin, Summary, Withdrawal,
+} from "./types.js";
 import { mayContainId, WITHDRAWN_ID_WORDS } from "./withdrawn-ids.js";
 
 export const HOUR = 3_600_000;
@@ -7,6 +9,7 @@ export const BASELINE_DAYS = 60;
 export const DAILY_SAMPLES = 16;
 export const RECENT_DAYS = 7;
 export const RECENT_LIMIT = 128;
+export const PENDING_OPERATION_LIMIT = 128;
 export const WITHDRAWAL_LIMIT = 128;
 
 const MAX_TIME = 8_640_000_000_000_000;
@@ -73,6 +76,14 @@ export function validateAttempt(value: unknown, latest = Number.MAX_SAFE_INTEGER
   integer(value.sequence, 1, latest, "attempt sequence");
   integer(value.generation, 0, Number.MAX_SAFE_INTEGER, "attempt generation");
   if (value.id !== undefined) token(value.id, "attempt receipt ID");
+}
+
+export function validateOperationOrigin(value: unknown): asserts value is OperationOrigin {
+  record(value, "operation origin");
+  fields(value, ["sequence", "attempt", "time"], "operation origin fields");
+  integer(value.sequence, 1, Number.MAX_SAFE_INTEGER, "operation sequence");
+  validateAttempt(value.attempt);
+  integer(value.time, -MAX_TIME, MAX_TIME, "operation time");
 }
 
 export function numberIn(value: unknown, min: number, max: number, field: string): asserts value is number {
@@ -208,12 +219,13 @@ function validateWithdrawals(summary: Exclude<Summary, { version: 1 }>, generati
 export function validateSummary(summary: Summary | undefined): void {
   if (summary === undefined) return;
   record(summary as unknown, "summary");
-  check([1, 2, 3, 4, 5, 6, 7].includes(summary.version), "summary version");
+  check([1, 2, 3, 4, 5, 6, 7, 8].includes(summary.version), "summary version");
   const commonFields = ["version", "through", "baseline", "recent"];
   if (summary.version !== 1) commonFields.push("withdrawals", "recentTruncatedThrough");
   if (summary.version >= 3) commonFields.push("withdrawnIds", "anonymousWithdrawalOverflow");
   if (summary.version >= 4) commonFields.push("generation");
   if (summary.version >= 5) commonFields.push("attemptThrough");
+  if (summary.version === 8) commonFields.push("operationThrough", "pendingOperations");
   fields(summary, commonFields, "summary fields");
   const generation = "generation" in summary ? summary.generation : 0;
   const attemptThrough = "attemptThrough" in summary ? summary.attemptThrough : 0;
@@ -271,6 +283,26 @@ export function validateSummary(summary: Summary | undefined): void {
         summary.recent[0]?.time ?? summary.through, "recent truncation time");
     }
     validateWithdrawals(summary, generation, attemptThrough);
+  }
+  if (summary.version === 8) validatePendingOperations(summary);
+}
+
+function validatePendingOperations(summary: CurrentSummary): void {
+  const through = summary.operationThrough;
+  if (through !== undefined) integer(through, 0, Number.MAX_SAFE_INTEGER, "operation watermark");
+  check(Array.isArray(summary.pendingOperations) && summary.pendingOperations.length <= PENDING_OPERATION_LIMIT,
+    "pending operations size");
+  let previous = 0;
+  const attempts = new Set<number>();
+  for (const pending of summary.pendingOperations) {
+    validateOperationOrigin(pending);
+    check(through !== undefined && pending.sequence > previous && pending.sequence <= through,
+      "pending operation sequence");
+    check(pending.attempt.generation === summary.generation && summary.through - pending.time <= RECENT_DAYS * DAY,
+      "pending operation generation or age");
+    check(!attempts.has(pending.attempt.sequence), "duplicate pending attempt");
+    attempts.add(pending.attempt.sequence);
+    previous = pending.sequence;
   }
 }
 

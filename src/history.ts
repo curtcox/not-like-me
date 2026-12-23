@@ -1,4 +1,4 @@
-import type { CurrentSummary, HistoryEntry, Summary, Withdrawal } from "./types.js";
+import type { AttemptReceipt, CurrentSummary, HistoryEntry, Summary, Withdrawal } from "./types.js";
 import {
   BASELINE_DAYS, check, DAY, matchesWithdrawal, RECENT_DAYS, RECENT_LIMIT,
   utcDay, WITHDRAWAL_LIMIT,
@@ -16,6 +16,10 @@ export function activeGeneration(summary: Summary | undefined): number {
 
 function attemptWatermark(summary: Summary | undefined): number {
   return summary !== undefined && "attemptThrough" in summary ? summary.attemptThrough : 0;
+}
+
+export function sameReceipt(left: AttemptReceipt | undefined, right: AttemptReceipt): boolean {
+  return left !== undefined && left.sequence === right.sequence && left.generation === right.generation && left.id === right.id;
 }
 
 export function attemptStatus(event: PreparedEvent, summary: Summary | undefined): "missing" | "mismatch" | "seen" | "new" {
@@ -47,13 +51,17 @@ export function currentHistory(summary: Summary | undefined, time: number): Curr
     : rememberIds(undefined, withdrawals.flatMap(entry => "id" in entry ? [entry.id] : []));
   const recent = summary?.version === 6 ? summary.recent.map(({ baselineConfirmed: _confirmation, ...entry }) => entry)
     : summary?.recent ?? [];
+  const operationThrough = summary === undefined ? 0 : summary.version === 8 ? summary.operationThrough : undefined;
   return {
-    version: 7,
+    version: 8,
     generation: activeGeneration(summary),
     attemptThrough: attemptWatermark(summary),
     through,
     baseline: summary?.baseline.filter(entry => utcDay(through) - utcDay(entry.time) < BASELINE_DAYS) ?? [],
     recent: recent.filter(entry => through - entry.time <= RECENT_DAYS * DAY),
+    ...(operationThrough === undefined ? {} : { operationThrough }),
+    pendingOperations: summary?.version === 8
+      ? summary.pendingOperations.filter(operation => through - operation.time <= RECENT_DAYS * DAY) : [],
     withdrawals: withdrawals.filter(withdrawal =>
       "id" in withdrawal ? utcDay(through) - utcDay(withdrawal.at) < BASELINE_DAYS : withdrawal.at === through),
     ...(withdrawnIds !== undefined ? { withdrawnIds } : {}),
@@ -87,10 +95,12 @@ export function withdrawAttempt(summary: CurrentSummary, event: PreparedEvent): 
     return { ...summary, baseline, recent };
   }
   const receipt = event.attempt;
+  const pendingOperations = summary.pendingOperations.filter(operation => !sameReceipt(operation.attempt, receipt));
+  if (pendingOperations.length !== summary.pendingOperations.length) summary = { ...summary, pendingOperations };
   const entries = [...summary.recent, ...summary.baseline];
   const original = entries.find(entry => entry.attempt?.sequence === receipt.sequence);
   if (original !== undefined) {
-    check(original.attempt?.generation === receipt.generation && original.attempt.id === receipt.id, "dispute attempt receipt");
+    check(sameReceipt(original.attempt, receipt), "dispute attempt receipt");
     return withdraw(summary, { ...original, outcome: "disputed" });
   }
   if (receipt.id === undefined || entries.some(entry => entry.attempt !== undefined
