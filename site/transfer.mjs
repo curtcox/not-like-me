@@ -1,18 +1,18 @@
 import { createUrlState } from "./fragment-kit/src/core/url-state.js";
 import { LocalDrafts } from "./fragment-kit/src/drafts/local-drafts.js";
-import { MAX_BYTES, validateScenario } from "./scenarios.mjs";
+import { MAX_BYTES, validateSharedDocument } from "./scenarios.mjs";
 
 const type = {
   type: "not-like-me-scenario",
   normalize(doc) {
     if (typeof doc.src !== "string") throw new Error("Use a not-like-me scenario file or link.");
-    return { src: JSON.stringify(validateScenario(JSON.parse(doc.src))) };
+    return { src: JSON.stringify(validateSharedDocument(JSON.parse(doc.src))) };
   },
 };
 
 export const MAX_FILE_BYTES = 2 * MAX_BYTES + 1024;
 export const urlState = createUrlState({ config: { maxBytes: MAX_FILE_BYTES }, type });
-const documentFor = scenario => ({ src: JSON.stringify(validateScenario(scenario)) });
+const documentFor = scenario => ({ src: JSON.stringify(validateSharedDocument(scenario)) });
 export const exportScenario = scenario => urlState.documents.serialize(documentFor(scenario));
 export const importScenario = text => JSON.parse(urlState.documents.parse(text).src);
 

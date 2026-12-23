@@ -1,4 +1,6 @@
-import { evaluateScenario, sampleScenario, scenarioNames } from "./scenarios.mjs";
+import {
+  evaluateScenario, sampleScenario, scenarioNames, walkthroughDocument, walkthroughScenario, walkthroughSteps,
+} from "./scenarios.mjs";
 import { createDrafts, exportScenario, importScenario, MAX_FILE_BYTES, readScenarioLink, shareScenario } from "./transfer.mjs";
 
 const byId = id => document.getElementById(id);
@@ -14,11 +16,14 @@ const shareField = byId("share-field");
 const shareFieldInput = byId("share-url");
 const draftDialog = byId("draft-dialog");
 const draftList = byId("draft-list");
+const walkthrough = byId("walkthrough");
+const stepStatus = byId("step-status");
 const presetButtons = new Map();
 const anchorIds = new Set(["top", "playground", "guide", "api", "sharing"]);
 
 let current;
 let selectedPreset;
+let activeStep;
 let updateTimer;
 let draftValues = [];
 let storage;
@@ -131,7 +136,39 @@ function selectPreset(key) {
   for (const [name, button] of presetButtons) button.setAttribute("aria-pressed", String(name === key));
 }
 
-function displayScenario(scenario, key) {
+function renderWalkthrough(step, summary, result) {
+  activeStep = step;
+  walkthrough.hidden = step === undefined;
+  byId("start-walkthrough").setAttribute("aria-expanded", String(step !== undefined));
+  if (step === undefined) return;
+  const index = walkthroughSteps.findIndex(({ id }) => id === step);
+  const { title, text, call } = walkthroughSteps[index];
+  byId("walkthrough-progress").textContent = `Baseline walkthrough · Step ${index + 1} of ${walkthroughSteps.length}`;
+  byId("walkthrough-title").textContent = title;
+  byId("walkthrough-text").textContent = text;
+  byId("walkthrough-code").textContent = call;
+  for (const [i, item] of Array.from(byId("walkthrough-steps").children).entries()) {
+    if (i === index) item.firstElementChild.setAttribute("aria-current", "step");
+    else item.firstElementChild.removeAttribute("aria-current");
+  }
+  const baseline = summary?.baseline.length ?? 0;
+  const recent = summary?.recent.length ?? 0;
+  const evidence = byId("walkthrough-evidence");
+  evidence.hidden = step !== "blocked";
+  if (step === "blocked") {
+    const { evidence: original } = current.history.at(-1);
+    evidence.textContent = `Journal row ${original.sequence} was already covered by the journal watermark (${summary.evidenceThrough}).`;
+  }
+  byId("walkthrough-state").textContent = `${baseline} baseline · ${recent} recent · ${titles[result.level]}`;
+  byId("previous-step").disabled = index === 0;
+  byId("next-step").disabled = index === walkthroughSteps.length - 1;
+  byId("step-share-field").hidden = true;
+  stepStatus.textContent = "";
+}
+
+function displayScenario(shared, key) {
+  const step = shared.walkthrough;
+  const scenario = step === undefined ? shared : walkthroughScenario(step);
   const evaluated = evaluateScenario(scenario);
   window.clearTimeout(updateTimer);
   current = scenario;
@@ -145,6 +182,7 @@ function displayScenario(scenario, key) {
   signals.value = JSON.stringify(scenario.extraSignals, null, 2);
   shareField.hidden = true;
   renderEvaluation(evaluated);
+  renderWalkthrough(step, evaluated.summary, evaluated.result);
 }
 
 function refresh() {
@@ -174,6 +212,45 @@ function useSample(key) {
   clearShareFragment();
 }
 
+function openStep(step, focus = false) {
+  const shared = walkthroughDocument(step);
+  displayScenario(shared);
+  window.history.replaceState(null, "", shareScenario(shared, location.href));
+  status.textContent = "";
+  if (focus) byId("walkthrough-title").focus();
+}
+
+for (const { id, label } of walkthroughSteps) {
+  const item = node("li");
+  const button = node("button", label, "button");
+  button.type = "button";
+  button.addEventListener("click", () => openStep(id));
+  item.append(button);
+  byId("walkthrough-steps").append(item);
+}
+
+byId("start-walkthrough").addEventListener("click", () => openStep(walkthroughSteps[0].id, true));
+for (const [id, offset] of [["previous-step", -1], ["next-step", 1]]) {
+  byId(id).addEventListener("click", () => {
+    const index = walkthroughSteps.findIndex(({ id }) => id === activeStep);
+    const next = index + offset;
+    openStep(walkthroughSteps[next].id, next === 0 || next === walkthroughSteps.length - 1);
+  });
+}
+
+function closeWalkthrough() {
+  if (activeStep === undefined) return;
+  renderWalkthrough(undefined);
+  clearShareFragment();
+}
+
+byId("exit-walkthrough").addEventListener("click", () => {
+  closeWalkthrough();
+  shareField.hidden = true;
+  status.textContent = "";
+  byId("start-walkthrough").focus();
+});
+
 for (const [name, label] of Object.entries(scenarioNames)) {
   const button = node("button", label);
   button.type = "button";
@@ -183,6 +260,7 @@ for (const [name, label] of Object.entries(scenarioNames)) {
 }
 
 function onEdit() {
+  closeWalkthrough();
   if (selectedPreset) selectPreset(undefined);
   shareField.hidden = true;
   status.textContent = "";
@@ -197,35 +275,43 @@ form.addEventListener("submit", event => {
   tryRefresh();
 });
 
-function transfer(id, operation) {
+function documentForTransfer() {
+  return activeStep === undefined ? refresh() : walkthroughDocument(activeStep);
+}
+
+function transfer(id, operation, feedback = status) {
   byId(id).addEventListener("click", async () => {
-    status.textContent = "";
+    feedback.textContent = "";
     try {
       await operation();
     } catch (problem) {
-      status.textContent = problem.message;
+      feedback.textContent = problem.message;
     }
   });
 }
 
-transfer("copy-link", async () => {
-  const link = shareScenario(refresh(), location.href);
+async function copyLink(field, input, feedback) {
+  const link = shareScenario(documentForTransfer(), location.href);
   if (link.length > 12_000) throw new Error("This link is too long for reliable sharing. Download JSON instead.");
-  shareField.hidden = false;
-  shareFieldInput.value = link;
+  const label = activeStep === undefined ? "scenario" : "step";
+  field.hidden = false;
+  input.value = link;
   window.history.replaceState(null, "", link);
   try {
     await navigator.clipboard.writeText(link);
-    status.textContent = "Scenario link copied.";
+    feedback.textContent = label === "step" ? "Step link copied." : "Scenario link copied.";
   } catch {
-    shareFieldInput.focus();
-    shareFieldInput.select();
-    status.textContent = "Copy the selected scenario link.";
+    input.focus();
+    input.select();
+    feedback.textContent = `Copy the selected ${label} link.`;
   }
-});
+}
+
+transfer("copy-link", () => copyLink(shareField, shareFieldInput, status));
+transfer("copy-step", () => copyLink(byId("step-share-field"), byId("step-share-url"), stepStatus), stepStatus);
 
 transfer("download", () => {
-  const file = new Blob([exportScenario(refresh())], { type: "application/json" });
+  const file = new Blob([exportScenario(documentForTransfer())], { type: "application/json" });
   const url = URL.createObjectURL(file);
   const link = node("a");
   link.href = url;
@@ -236,7 +322,7 @@ transfer("download", () => {
 });
 
 transfer("save-draft", () => {
-  const scenario = refresh();
+  const scenario = documentForTransfer();
   drafts.opened();
   if (!drafts.attempt(scenario, true)) throw new Error("Browser storage could not save this draft. Download JSON to keep it.");
   status.textContent = "Draft saved in this browser.";
@@ -245,17 +331,26 @@ transfer("save-draft", () => {
 transfer("resume-draft", () => {
   draftValues = drafts.list();
   if (!draftValues.length) throw new Error("No saved drafts in this browser.");
-  draftList.replaceChildren(...draftValues.map((scenario, index) => {
-    const option = node("option", `${index === 0 ? "Latest" : `Previous ${index}`} · ${scenario.candidate.action ?? "action"}`);
+  draftList.replaceChildren(...draftValues.map((shared, index) => {
+    const step = walkthroughSteps.find(({ id }) => id === shared.walkthrough);
+    const label = step ? step.title : shared.candidate.action ?? "action";
+    const option = node("option", `${index === 0 ? "Latest" : `Previous ${index}`} · ${label}`);
     option.value = String(index);
     return option;
   }));
   draftDialog.showModal();
 });
 
+function restoreDocument(shared) {
+  if (shared.walkthrough !== undefined) openStep(shared.walkthrough);
+  else {
+    displayScenario(shared);
+    clearShareFragment();
+  }
+}
+
 transfer("restore-draft", () => {
-  displayScenario(draftValues[Number(draftList.value)]);
-  clearShareFragment();
+  restoreDocument(draftValues[Number(draftList.value)]);
   draftDialog.close();
   status.textContent = "Draft resumed.";
 });
@@ -266,8 +361,7 @@ byId("import").addEventListener("change", async event => {
   if (!file) return;
   try {
     if (file.size > MAX_FILE_BYTES) throw new Error("This file is too large for the demo.");
-    displayScenario(importScenario(await file.text()));
-    clearShareFragment();
+    restoreDocument(importScenario(await file.text()));
     status.textContent = "Scenario imported.";
   } catch (problem) {
     status.textContent = problem.message;
@@ -277,11 +371,17 @@ byId("import").addEventListener("change", async event => {
 });
 
 function loadLink() {
+  if (location.hash === "#walkthrough") {
+    openStep(walkthroughSteps[0].id, true);
+    return;
+  }
   if (!location.hash || anchorIds.has(location.hash.slice(1))) return;
   try {
     displayScenario(readScenarioLink(location.href));
-    status.textContent = "Scenario loaded from the link.";
+    if (activeStep === undefined) status.textContent = "Scenario loaded from the link.";
+    else walkthrough.scrollIntoView();
   } catch (problem) {
+    renderWalkthrough(undefined);
     renderError(problem);
   }
 }

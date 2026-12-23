@@ -82,3 +82,9 @@
 - [x] Answer who, what, when, where, why, and how in the README and site ^playground-guide after:playground-build
 - [x] Test browser interactions and verify the Pages deployment ^playground-deploy after:playground-guide
   Verified on the published site with Chrome, including draft recovery, shared links, JSON transfer, and mobile layout.
+
+## Shareable baseline walkthrough
+
+- [x] Build a guided sequence for genuine learning and a retry with reissued metadata ^walkthrough-build
+- [x] Verify library results and Fragment Kit links, drafts, and JSON in local tests ^walkthrough-verify after:walkthrough-build
+- [/] Verify the walkthrough on GitHub Pages ^walkthrough-deploy after:walkthrough-verify

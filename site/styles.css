@@ -72,10 +72,22 @@ h1 { font-size: clamp(3.2rem, 7vw, 5.85rem); line-height: 1; letter-spacing: -.0
 .section-heading h2 { font-size: clamp(1.8rem, 4vw, 2.6rem); line-height: 1.1; letter-spacing: -.045em; }
 .section-heading p { color: var(--muted); margin-top: .45rem; }
 .text-link { font-size: .88rem; font-weight: 650; white-space: nowrap; }
+.playground-links { display: flex; align-items: center; flex-wrap: wrap; gap: .7rem 1rem; }
 .presets { display: flex; flex-wrap: wrap; gap: .45rem; margin-bottom: .85rem; }
 .presets button { border: 1px solid #d7d9dc; background: var(--paper); color: var(--muted); border-radius: 99px; padding: .45rem .8rem; min-height: 35px; font-size: .81rem; font-weight: 650; }
 .presets button:hover { border-color: var(--blue); color: var(--blue); }
 .presets button[aria-pressed="true"] { border-color: #b2c2f0; background: var(--blue-wash); color: var(--blue-dark); }
+.walkthrough { border: 1px solid #c3d0ed; border-radius: var(--radius); background: #eef2fa; margin-bottom: .85rem; padding: clamp(1rem, 3vw, 1.6rem); }
+.walkthrough-steps { display: flex; flex-wrap: wrap; gap: .4rem; margin: .75rem 0 1rem; padding: 0; list-style: none; }
+.walkthrough-steps button { min-height: 36px; padding: .35rem .65rem; font-size: .8rem; }
+.walkthrough-steps [aria-current="step"] { background: var(--blue-wash); border-color: var(--blue); color: var(--blue-dark); }
+.walkthrough h3 { font-size: clamp(1.15rem, 3vw, 1.4rem); }
+.walkthrough h3 + p { color: var(--muted); margin-top: .3rem; max-width: 68ch; }
+.walkthrough-evidence { color: var(--blue-dark); font-size: .86rem; font-weight: 650; margin-top: .5rem; }
+.walkthrough-code { background: var(--panel); color: var(--light-ink); border-radius: 8px; padding: .75rem 1rem; font-size: .79rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.walkthrough-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
+.walkthrough label, .walkthrough .status { margin-top: .7rem; }
+.walkthrough .status { font-size: .87rem; color: var(--muted); }
 .workspace { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr); border: 1px solid var(--line); border-radius: var(--radius); background: var(--white); overflow: hidden; box-shadow: 0 12px 35px #20294309; }
 .controls, .result { padding: clamp(1.15rem, 3vw, 2rem); }
 .controls h3, .result h3 { font-size: 1.06rem; font-weight: 700; }

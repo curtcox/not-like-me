@@ -50,9 +50,35 @@
           <h2 id="lab-title">Action playground</h2>
           <p>Choose a fictional scenario, change its inputs, and see which reasons fire.</p>
         </div>
-        <a href="#sharing" class="text-link">Save &amp; transfer <span aria-hidden="true">↓</span></a>
+        <div class="playground-links">
+          <button type="button" class="button primary" id="start-walkthrough" aria-controls="walkthrough" aria-expanded="false">Start walkthrough</button>
+          <a href="#sharing" class="text-link">Save &amp; transfer <span aria-hidden="true">↓</span></a>
+        </div>
       </div>
       <div id="presets" class="presets" role="group" aria-label="Sample scenarios"></div>
+      <section id="walkthrough" class="walkthrough" aria-labelledby="walkthrough-title" hidden>
+        <p class="eyebrow" id="walkthrough-progress">Baseline walkthrough</p>
+        <ol id="walkthrough-steps" class="walkthrough-steps" aria-label="Walkthrough steps"></ol>
+        <div aria-live="polite" aria-atomic="true">
+          <h3 id="walkthrough-title" tabindex="-1"></h3>
+          <p id="walkthrough-text"></p>
+          <p id="walkthrough-evidence" class="walkthrough-evidence" hidden></p>
+          <p id="walkthrough-state" class="walkthrough-evidence"></p>
+        </div>
+        <pre class="walkthrough-code"><code id="walkthrough-code"></code></pre>
+        <div class="walkthrough-actions">
+          <div class="share-buttons">
+            <button type="button" class="button quiet" id="previous-step">Previous</button>
+            <button type="button" class="button primary" id="next-step">Next</button>
+          </div>
+          <div class="share-buttons">
+            <button type="button" class="button quiet" id="copy-step">Copy step link</button>
+            <button type="button" class="button quiet" id="exit-walkthrough">Exit walkthrough</button>
+          </div>
+        </div>
+        <label id="step-share-field" hidden>Walkthrough step link<input type="url" id="step-share-url" readonly></label>
+        <p id="step-status" class="status" role="status"></p>
+      </section>
       <div class="workspace">
         <div class="controls">
           <h3>Proposed action</h3>

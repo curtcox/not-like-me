@@ -96,6 +96,71 @@ export function sampleScenario(key) {
   return { version: 1, ...examples[key]() };
 }
 
+export const walkthroughSteps = Object.freeze([
+  {
+    id: "cold", label: "Cold start", title: "Start with an empty baseline",
+    text: "A proposed report view is unusual because this user has too little history. Assessing the proposal adds no evidence.",
+    call: "assess(candidate, undefined, policy)",
+  },
+  {
+    id: "observe", label: "Observe", title: "Record a genuine first attempt",
+    text: "Register the original operation and request before recording its accepted attempt. The recent ledger gets one attempt. The baseline still has zero samples.",
+    call: "summary = registerOperation(summary, original, requestSequence)\nsummary = summarize(summary, acceptedAttempt)",
+  },
+  {
+    id: "confirm", label: "Confirm", title: "Learn from the original journal row",
+    text: "The journal observation matches the registered attempt. Confirmation adds one baseline sample. A single date still gives unusual under the default policy.",
+    call: "summary = confirmOperation(summary, original, requestSequence, originalEvidence)",
+  },
+  {
+    id: "warm", label: "Build history", title: "Confirm five days of genuine views",
+    text: "Four more original operations teach the baseline. The same report view on the familiar device now assesses as ordinary. Existing authorization still applies.",
+    call: "assess(familiarView, summary, policy)",
+  },
+  {
+    id: "retry", label: "Remint retry", title: "Record a retry with fresh metadata",
+    text: "The retry arrives with a new ID, receipt, operation, and request sequence, and it claims a different device. Intake can record it as recent activity. The baseline still has five samples.",
+    call: "summary = registerOperation(summary, remintedOperation, newRequestSequence)\nsummary = summarize(summary, remintedAttempt)",
+  },
+  {
+    id: "blocked", label: "Block learning", title: "Reject the retry’s confirmation",
+    text: "The original journal row is already consumed. Its receipt, timestamp, and device also belong to the original attempt. Confirmation leaves the baseline unchanged, so the proposed view from the new device still needs extra scrutiny. This depends on an independent journal that preserves the original observation.",
+    call: "summary = confirmOperation(summary, remintedOperation, newRequestSequence, originalEvidence)",
+  },
+]);
+
+export function walkthroughDocument(step) {
+  if (!walkthroughSteps.some(({ id }) => id === step)) throw new Error("Unknown walkthrough step.");
+  return { version: 1, walkthrough: step };
+}
+
+export function walkthroughScenario(step) {
+  walkthroughDocument(step);
+  const genuine = baseline();
+  const reminted = makeEvent(6, MONDAY, { deviceId: "device-iris" });
+  const [registration, observation, confirmation] = confirmed(reminted);
+  const rejected = { ...confirmation, evidence: genuine[2].evidence };
+  const historyByStep = {
+    cold: [],
+    observe: genuine.slice(0, 2),
+    confirm: genuine.slice(0, 3),
+    warm: genuine,
+    retry: [...genuine, registration, observation],
+    blocked: [...genuine, registration, observation, rejected],
+  };
+  const probe = step === "retry" || step === "blocked";
+  const candidate = probe ? makeEvent(20, "2026-01-13T15:30:00Z", { deviceId: reminted.deviceId }) : makeEvent(20, MONDAY);
+  return { version: 1, history: historyByStep[step], candidate, policy: {}, extraSignals: [] };
+}
+
+export function validateSharedDocument(value) {
+  if (value && typeof value === "object" && Object.hasOwn(value, "walkthrough")) {
+    if (value.version !== 1 || Object.keys(value).length !== 2) throw new Error("Invalid walkthrough document.");
+    return walkthroughDocument(value.walkthrough);
+  }
+  return validateScenario(value);
+}
+
 export function validateScenario(scenario) {
   if (!scenario || typeof scenario !== "object" || Array.isArray(scenario)
     || scenario.version !== 1 || Object.keys(scenario).length !== 5

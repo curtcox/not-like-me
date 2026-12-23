@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { evaluateScenario, sampleScenario } from "../site-dist/scenarios.mjs";
+import {
+  evaluateScenario, sampleScenario, walkthroughDocument, walkthroughScenario, walkthroughSteps,
+} from "../site-dist/scenarios.mjs";
 import { createDrafts, exportScenario, importScenario, readScenarioLink, shareScenario } from "../site-dist/transfer.mjs";
 
 const siteUrl = "https://example.github.io/not-like-me/";
@@ -29,6 +31,61 @@ test("Fragment Kit share URLs and JSON preserve custom data, policies, and signa
   assert.deepEqual(readScenarioLink(url), scenario);
   assert.deepEqual(importScenario(exportScenario(scenario)), scenario);
   assert.equal(evaluateScenario(readScenarioLink(url)).result.level, "unusual");
+});
+
+test("walkthrough learns genuine attempts and keeps a reissued retry out of the baseline", () => {
+  const steps = walkthroughSteps.map(({ id }) => evaluateScenario(walkthroughScenario(id)));
+  assert.deepEqual(steps.map(({ result, summary }) => [
+    result.level, summary?.baseline.length ?? 0, summary?.recent.length ?? 0,
+  ]), [
+    ["unusual", 0, 0],
+    ["unusual", 0, 1],
+    ["unusual", 1, 1],
+    ["ordinary", 5, 5],
+    ["unusual", 5, 6],
+    ["unusual", 5, 6],
+  ]);
+  const before = steps[4];
+  const after = steps[5];
+  const scenario = walkthroughScenario("blocked");
+  const [registration, original, confirmation] = scenario.history.slice(0, 3);
+  const [newRegistration, reissued, rejected] = scenario.history.slice(-3);
+  assert.notEqual(reissued.id, original.id);
+  assert.notDeepEqual(reissued.attempt, original.attempt);
+  assert.notEqual(newRegistration.operation.sequence, registration.operation.sequence);
+  assert.notEqual(newRegistration.requestSequence, registration.requestSequence);
+  assert.deepEqual(rejected.evidence, confirmation.evidence);
+  assert.ok(rejected.evidence.sequence < before.summary.evidenceThrough);
+  assert.ok(before.summary.pendingOperations.some(operation => operation.sequence === newRegistration.operation.sequence));
+  assert.deepEqual(after, before);
+  assert.ok(after.result.reasons.some(reason => reason.code === "first_device"));
+  assert.ok(after.summary.baseline.every(sample => sample.deviceId !== reissued.deviceId));
+
+  rejected.evidence = { ...rejected.evidence, sequence: before.summary.evidenceThrough + 1 };
+  assert.deepEqual(evaluateScenario(scenario), before);
+
+  // A separate genuine attempt with an independent, matching observation could teach on this day.
+  const genuine = walkthroughScenario("blocked");
+  genuine.history.at(-1).evidence = { sequence: before.summary.evidenceThrough + 1, event: reissued };
+  assert.equal(evaluateScenario(genuine).summary.baseline.length, 6);
+});
+
+test("Fragment Kit links, files, and drafts preserve compact walkthrough steps", () => {
+  for (const { id } of walkthroughSteps) {
+    const step = walkthroughDocument(id);
+    const url = shareScenario(step, siteUrl);
+    assert.match(new URL(url).hash, /^#v1\./);
+    assert.ok(new URL(url).hash.length < 256);
+    assert.deepEqual(readScenarioLink(url), step);
+    assert.deepEqual(importScenario(exportScenario(step)), step);
+  }
+  const contents = new Map();
+  const storage = { getItem: key => contents.get(key), setItem: (key, value) => contents.set(key, value) };
+  const blocked = walkthroughDocument("blocked");
+  assert.equal(createDrafts(storage).attempt(blocked, true), true);
+  assert.deepEqual(createDrafts(storage).list(), [blocked]);
+  assert.throws(() => shareScenario({ version: 1, walkthrough: "unknown" }, siteUrl), /unknown walkthrough step/i);
+  assert.throws(() => exportScenario({ ...blocked, history: [] }), /invalid walkthrough document/i);
 });
 
 test("Fragment Kit drafts restore local snapshots and retain previous ones", () => {
