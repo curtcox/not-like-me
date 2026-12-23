@@ -1,6 +1,4 @@
-import {
-  assess, confirmOperation, registerOperation, replay, rotateWithdrawalGeneration, summarize,
-} from "./lib/index.js";
+import { assess, replayWithSummary } from "./lib/index.js";
 
 export const MAX_BYTES = 64 * 1024;
 const VIEW = "example:report:view";
@@ -215,22 +213,6 @@ export function validateScenario(scenario) {
 
 export function evaluateScenario(scenario) {
   const { history, candidate, policy, extraSignals } = validateScenario(scenario);
-  const report = replay(history, policy);
-  let summary;
-  for (const entry of history) {
-    if (entry.type === "register_operation") {
-      if (entry.requestSequence !== undefined) {
-        summary = registerOperation(summary, entry.operation, entry.requestSequence);
-      }
-    } else if (entry.type === "confirm_operation") {
-      if (entry.requestSequence !== undefined && entry.evidence !== undefined) {
-        summary = confirmOperation(summary, entry.operation, entry.requestSequence, entry.evidence);
-      }
-    } else if (entry.type === "rotate_withdrawal_generation") {
-      summary = rotateWithdrawalGeneration(summary);
-    } else if (entry.type === undefined) {
-      summary = summarize(summary, entry);
-    }
-  }
+  const { report, summary } = replayWithSummary(history, policy);
   return { result: assess(candidate, summary, policy, extraSignals), summary, report };
 }

@@ -148,8 +148,10 @@ export interface RequestSummary extends RequestWithdrawalHistory {
   readonly version: 9;
 }
 
+export const SUMMARY_VERSION = 10;
+
 export interface CurrentSummary extends RequestWithdrawalHistory {
-  readonly version: 10;
+  readonly version: typeof SUMMARY_VERSION;
   /** Highest consumed operation journal position. Undefined until a legacy summary is migrated. */
   readonly evidenceThrough?: number;
 }
@@ -228,4 +230,10 @@ export interface Policy extends Expectations {
 export interface ReplayReport {
   readonly levels: Readonly<Record<Level, number>>;
   readonly reasons: Readonly<Record<string, number>>;
+}
+
+/** The replay report and the retained history after applying the same records. */
+export interface ReplayResult {
+  readonly report: ReplayReport;
+  readonly summary: CurrentSummary | undefined;
 }

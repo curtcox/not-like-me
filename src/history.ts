@@ -1,21 +1,13 @@
 import type { AttemptReceipt, CurrentSummary, HistoryEntry, Summary, Withdrawal } from "./types.js";
 import {
-  BASELINE_DAYS, check, DAY, matchesWithdrawal, RECENT_DAYS, RECENT_LIMIT,
-  utcDay, WITHDRAWAL_LIMIT,
+  check, DAY, RECENT_LIMIT, WITHDRAWAL_LIMIT,
 } from "./validation.js";
+import { activeGeneration, attemptWatermark, matchesWithdrawal } from "./summary.js";
 import type { PreparedEvent, PreparedInput } from "./validation.js";
 import { mayContainId, rememberIds } from "./withdrawn-ids.js";
 
 export function requireChronology(event: PreparedEvent, summary: Summary | undefined): void {
   check(summary === undefined || event.time >= summary.through || event.outcome === "disputed", "event chronology");
-}
-
-export function activeGeneration(summary: Summary | undefined): number {
-  return summary !== undefined && "generation" in summary ? summary.generation : 0;
-}
-
-function attemptWatermark(summary: Summary | undefined): number {
-  return summary !== undefined && "attemptThrough" in summary ? summary.attemptThrough : 0;
 }
 
 export function sameReceipt(left: AttemptReceipt | undefined, right: AttemptReceipt): boolean {
@@ -38,41 +30,6 @@ export function generationStatus(input: PreparedInput, summary: Summary | undefi
   check(generation <= active, "future event generation");
   if (input.unverifiedGeneration !== undefined) return "unverified";
   return generation < active ? "retired" : "active";
-}
-
-export function currentHistory(summary: Summary | undefined, time: number): CurrentSummary {
-  const through = Math.max(time, summary?.through ?? time);
-  const withdrawalHistory = summary?.version === 1 ? undefined : summary;
-  const withdrawals = withdrawalHistory?.withdrawals ?? [];
-  const truncated = summary?.version === 1 && summary.recent.length === RECENT_LIMIT
-    ? summary.recent[0]?.time : withdrawalHistory?.recentTruncatedThrough;
-  const filtered = summary !== undefined && summary.version !== 1 && summary.version !== 2;
-  const withdrawnIds = filtered ? summary.withdrawnIds
-    : rememberIds(undefined, withdrawals.flatMap(entry => "id" in entry ? [entry.id] : []));
-  const recent = summary?.version === 6 ? summary.recent.map(({ baselineConfirmed: _confirmation, ...entry }) => entry)
-    : summary?.recent ?? [];
-  const operationThrough = summary === undefined ? 0 : "operationThrough" in summary ? summary.operationThrough : undefined;
-  const requestThrough = summary === undefined ? 0 : "requestThrough" in summary ? summary.requestThrough : undefined;
-  const evidenceThrough = summary === undefined ? 0 : summary.version === 10 ? summary.evidenceThrough : undefined;
-  return {
-    version: 10,
-    generation: activeGeneration(summary),
-    attemptThrough: attemptWatermark(summary),
-    through,
-    baseline: summary?.baseline.filter(entry => utcDay(through) - utcDay(entry.time) < BASELINE_DAYS) ?? [],
-    recent: recent.filter(entry => through - entry.time <= RECENT_DAYS * DAY),
-    ...(operationThrough === undefined ? {} : { operationThrough }),
-    ...(requestThrough === undefined ? {} : { requestThrough }),
-    ...(evidenceThrough === undefined ? {} : { evidenceThrough }),
-    pendingOperations: summary?.version === 9 || summary?.version === 10
-      ? summary.pendingOperations.filter(operation => through - operation.time <= RECENT_DAYS * DAY) : [],
-    withdrawals: withdrawals.filter(withdrawal =>
-      "id" in withdrawal ? utcDay(through) - utcDay(withdrawal.at) < BASELINE_DAYS : withdrawal.at === through),
-    ...(withdrawnIds !== undefined ? { withdrawnIds } : {}),
-    ...(filtered && summary.anonymousWithdrawalOverflow && summary.through === through
-      ? { anonymousWithdrawalOverflow: true } : {}),
-    ...(truncated !== undefined && through - truncated <= DAY ? { recentTruncatedThrough: truncated } : {}),
-  };
 }
 
 export function isWithdrawn(summary: Summary | undefined, event: PreparedEvent): boolean {

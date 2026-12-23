@@ -19,10 +19,13 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "npm run build:site && node --test",
-    "build:site": "npm run build && node scripts/build-site.mjs"
+    "build:site": "npm run build && node scripts/build-site.mjs",
+    "check": "npm run check:architecture && npm test",
+    "check:architecture": "node scripts/check-architecture.mjs && jscpd src site --format typescript,javascript --threshold 0 --reporters console"
   },
   "devDependencies": {
     "fragment-kit": "https://github.com/curtcox/Tools-for-pages-with-state-in-URL-fragments/releases/download/v0.11.0/fragment-kit-v0.11.0.tgz",
+    "jscpd": "5.4.4",
     "typescript": "5.9.3"
   }
 }

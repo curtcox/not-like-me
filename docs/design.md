@@ -6,6 +6,10 @@ The library returns an advisory level and a list of weighted reasons. The result
 
 `summarize(summary, event)` returns a new, versioned summary. `assess(event, summary, policy, extraSignals?)` scores an event against prior history. `replay(events, policy)` scores attempts against prior history and counts levels and reason codes. Attempts use integer Unix milliseconds and an IANA time zone. Process attempts in chronological order and ties in input order. Disputes can refer back to older attempts. Invalid input or a corrupt summary throws. Callers map errors to `unusual` and add their usual verification for that level.
 
+`replayWithSummary(events, policy)` returns the replay report and final retained summary from one pass. The playground uses this API to assess the proposed action against the same history that produced its report.
+
+`summary.ts` owns the version rules, validation, migration, and generation rotation for serialized summaries. History and operations own their evidence updates. `policy.ts` pairs scalar defaults with their validators and applies override precedence across those definitions.
+
 Events carry an action and outcome, optional target, device, coarse place, tags, and an optional event ID for precise withdrawal. Categorical fields accept bounded tokens, including caller-provided hashes. Use opaque identifiers for private values. The summary stores only the tokens needed for scoring, numeric timestamps, local time buckets, and bounded bookkeeping. It discards tags and has no fields for coordinates or free text.
 
 ## History and scoring

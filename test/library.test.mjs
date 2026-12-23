@@ -3,7 +3,7 @@ import test from "node:test";
 import {
   advanceAttemptWatermark, advanceEvidenceWatermark, advanceOperationWatermark, advanceRequestWatermark, assess,
   confirmBaseline, confirmOperation, createEventIdentity,
-  registerOperation, removeDisputed, replay, rotateWithdrawalGeneration, summarize, withdrawalFilterStatus,
+  registerOperation, removeDisputed, replay, replayWithSummary, rotateWithdrawalGeneration, summarize, withdrawalFilterStatus,
 } from "not-like-me";
 
 const MINUTE = 60_000;
@@ -97,6 +97,16 @@ test("novelty includes fields and combinations, and policy can tune rare actions
       },
     },
   }), { level: "ordinary", reasons: [] });
+
+  const overridden = assess(candidate, summary, {
+    sensitive: true,
+    rateLimit: 1,
+    weights: { first_action: 2, first_target: 4 },
+    actions: { [DELETE]: { sensitive: false, rateLimit: 2, weights: { first_action: 0 } } },
+  });
+  assert.ok(!codes(overridden).some(code => ["first_action", "unusual_rate", "new_device_sensitive_action"].includes(code)));
+  assert.equal(overridden.reasons.find(({ code }) => code === "first_target").weight, 4);
+  assert.equal(overridden.reasons.find(({ code }) => code === "first_device").weight, 3);
 });
 
 test("local hours wrap at midnight and local weekdays are scored independently", () => {
@@ -235,7 +245,7 @@ test("invalid events, policies, signals, chronology, and corrupt summaries throw
   assert.throws(() => assess(outOfOrder, summary, {}), /chronology/);
   assert.throws(() => replay([candidate, outOfOrder], {}), /chronology/);
   for (const bad of [
-    null, { minHistoryDays: 0 }, { unusualThreshold: 10 }, { burstLimit: NaN },
+    null, { minHistoryDays: 0 }, { unusualThreshold: 10 }, { alarmingThreshold: null }, { burstLimit: NaN },
     { weights: { first_action: -1 } }, { actions: { [ACTION]: { gapDays: null } } },
   ]) assert.throws(() => assess(candidate, summary, bad));
   for (const weight of [-1, NaN, Infinity]) {
@@ -1208,4 +1218,45 @@ test("replay ignores confirmations without evidence and blocks freshly numbered 
   assert.equal(verified.reasons.not_enough_history, 1);
   assert.equal(verified.reasons.first_action, 2);
   assert.equal(verified.levels.ordinary, 0);
+});
+
+test("replay returns the report and retained summary from the same stream", () => {
+  const first = event(START, { id: "event-replay-retained" });
+  const origin = operation(4, first);
+  const evidence = journal(first, 12);
+  const dispute = { ...first, outcome: "disputed" };
+  const fresh = event(START + DAY, { eventIdentity: createEventIdentity(1, "event-replay-fresh") });
+  const events = [
+    { type: "register_operation", operation: origin },
+    { type: "register_operation", operation: origin, requestSequence: 8 },
+    first,
+    { type: "confirm_baseline", attempt: first.attempt },
+    { type: "confirm_operation", operation: origin, requestSequence: 8 },
+    { type: "confirm_operation", operation: origin, requestSequence: 8, evidence },
+    dispute,
+    { type: "rotate_withdrawal_generation" },
+    fresh,
+  ];
+  const registered = registerOperation(undefined, origin, 8);
+  const confirmed = confirmOperation(summarize(registered, first), origin, 8, evidence);
+  const rotated = rotateWithdrawalGeneration(summarize(confirmed, dispute));
+  const { report, summary } = replayWithSummary(events, {});
+  assert.deepEqual(report, replay(events, {}));
+  assert.deepEqual(summary, summarize(rotated, fresh));
+  assert.deepEqual(summary.recent.map(({ id }) => id), ["event-replay-fresh"]);
+  assert.deepEqual(replayWithSummary([], {}), { report: replay([], {}), summary: undefined });
+});
+
+test("rotation preserves summary state beyond fields scoped to a generation", () => {
+  const first = event(START, { id: "event-rotation-state" });
+  const disputed = event(START, { id: "event-rotation-disputed", outcome: "disputed" });
+  const before = summarize(seedPriorSample(undefined, first), disputed);
+  const next = event(START + DAY, { id: "event-pending-state" });
+  const pending = registerOperation(advanceEvidenceWatermark(before, 14), operation(3, next), 9);
+  const original = { ...pending, recentTruncatedThrough: START, anonymousWithdrawalOverflow: true };
+  const { generation, pendingOperations, withdrawals, withdrawnIds, anonymousWithdrawalOverflow, ...preserved } = original;
+  const actual = rotateWithdrawalGeneration(original);
+  assert.deepEqual(actual, { ...preserved, generation: generation + 1, pendingOperations: [], withdrawals: [] });
+  assert.equal(pendingOperations.length, 1);
+  assert.deepEqual(withdrawals, [{ at: START, id: disputed.id }]);
 });

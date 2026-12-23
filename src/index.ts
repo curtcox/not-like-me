@@ -1,26 +1,28 @@
 import {
-  attemptStatus, currentHistory, generationStatus, isRepeated, isWithdrawn, possiblyWithdrawn,
+  attemptStatus, generationStatus, isRepeated, isWithdrawn, possiblyWithdrawn,
   recordAttempt, requireChronology, withdrawAttempt,
 } from "./history.js";
 import { admitOperation, bindOperation } from "./operations.js";
 import { resolvePolicy } from "./policy.js";
 import { score } from "./scoring.js";
+import {
+  advanceWatermark, consumeReceipt, currentHistory, requireWritableSummary, rotateWithdrawalGeneration, validateSummary,
+} from "./summary.js";
 import type {
   Assessment, AttemptReceipt, CurrentSummary, Event, ExtraSignal, OperationEvidence, OperationOrigin, Policy,
-  ReplayEntry, ReplayReport, Summary, WithdrawalFilterStatus,
+  ReplayEntry, ReplayReport, ReplayResult, Summary,
 } from "./types.js";
 import {
-  check, fields, integer, prepare, prepareEvidence, validateAttempt, validateOperationOrigin, validateSignals, validateSummary,
+  check, fields, integer, prepare, prepareEvidence, validateAttempt, validateOperationOrigin, validateSignals,
 } from "./validation.js";
 import type { PreparedInput } from "./validation.js";
-import { countSetBits, WITHDRAWN_ID_BITS } from "./withdrawn-ids.js";
-
+export { rotateWithdrawalGeneration, withdrawalFilterStatus } from "./summary.js";
 export { createEventIdentity } from "./validation.js";
 
 export type {
   Assessment, AttemptReceipt, ConfirmationSummary, CurrentSummary, Event, Expectations, ExtraSignal, FilteredSummary,
   FrozenSummary, GenerationalSummary, HistoryEntry, LegacySummary, Level, OperationEvidence, OperationOrigin, OperationSummary,
-  Outcome, Policy, PreviousSummary, Reason, RecentEntry, ReplayEntry, ReplayReport, RequestSummary, SequencedSummary,
+  Outcome, Policy, PreviousSummary, Reason, RecentEntry, ReplayEntry, ReplayReport, ReplayResult, RequestSummary, SequencedSummary,
   Summary, WeightedReasonCode,
   Withdrawal, WithdrawalFilterStatus,
 } from "./types.js";
@@ -28,7 +30,7 @@ export type {
 /** Record an attempt for risk signals. Use undefined before the first event. */
 export function summarize(summary: Summary | undefined, event: Event): CurrentSummary {
   validateSummary(summary);
-  check(summary === undefined || summary.version >= 5, "legacy attempt watermark migration");
+  if (summary !== undefined) requireWritableSummary(summary);
   return applyAttempt(summary, prepare(event)).next;
 }
 
@@ -47,10 +49,6 @@ function applyAttempt(summary: Summary | undefined, input: PreparedInput): { nex
     return { next: withdrawAttempt(recorded, prepared) };
   }
   return suppressed ? { next: recorded } : { prior, next: recordAttempt(recorded, prepared) };
-}
-
-function consumeReceipt(summary: CurrentSummary, sequence: number | undefined): CurrentSummary {
-  return sequence === undefined || sequence <= summary.attemptThrough ? summary : { ...summary, attemptThrough: sequence };
 }
 
 /** Assess prior history. The result can only be used to add verification. */
@@ -81,7 +79,7 @@ export function assess(
 /** @deprecated Baseline confirmations are ignored. This function validates and upgrades existing summaries. */
 export function confirmBaseline(summary: Summary, attempt: AttemptReceipt): CurrentSummary {
   validateSummary(summary);
-  check(summary !== undefined && summary.version >= 5, "legacy attempt watermark migration");
+  requireWritableSummary(summary);
   validateAttempt(attempt);
   return currentHistory(summary, summary.through);
 }
@@ -110,38 +108,24 @@ export function confirmOperation(
 
 /** Seed the operation watermark at cutover or retire pending operations through a trusted sequence. */
 export function advanceOperationWatermark(summary: Summary, sequence: number): CurrentSummary {
-  validateSummary(summary);
-  check(summary !== undefined && summary.version >= 5, "legacy attempt watermark migration");
-  const history = currentHistory(summary, summary.through);
-  integer(sequence, history.operationThrough ?? 0, Number.MAX_SAFE_INTEGER, "operation watermark");
-  if (sequence === history.operationThrough) return history;
-  return { ...history, operationThrough: sequence, pendingOperations: [] };
+  return advanceWatermark(summary, "operationThrough", sequence);
 }
 
 /** Seed or raise the original request watermark using the request source's own sequence. */
 export function advanceRequestWatermark(summary: Summary, sequence: number): CurrentSummary {
-  validateSummary(summary);
-  check(summary !== undefined && summary.version >= 5, "legacy attempt watermark migration");
-  const history = currentHistory(summary, summary.through);
-  integer(sequence, history.requestThrough ?? 0, Number.MAX_SAFE_INTEGER, "request watermark");
-  if (sequence === history.requestThrough) return history;
-  return { ...history, requestThrough: sequence, pendingOperations: [] };
+  return advanceWatermark(summary, "requestThrough", sequence);
 }
 
 /** Seed or raise the evidence watermark from a trusted operation journal at cutover. */
 export function advanceEvidenceWatermark(summary: Summary, sequence: number): CurrentSummary {
-  validateSummary(summary);
-  check(summary !== undefined && summary.version >= 5, "legacy attempt watermark migration");
-  const history = currentHistory(summary, summary.through);
-  integer(sequence, history.evidenceThrough ?? 0, Number.MAX_SAFE_INTEGER, "evidence watermark");
-  return { ...history, evidenceThrough: sequence };
+  return advanceWatermark(summary, "evidenceThrough", sequence);
 }
 
 /** Withdraw matching retained evidence without advancing the summary's watermark. */
 export function removeDisputed(summary: Summary, event: Event): CurrentSummary {
   validateSummary(summary);
   check(summary !== undefined, "summary");
-  check(summary.version >= 5, "legacy attempt watermark migration");
+  requireWritableSummary(summary);
   const input = prepare(event);
   const prepared = input.event;
   const generation = generationStatus(input, summary);
@@ -153,49 +137,16 @@ export function removeDisputed(summary: Summary, event: Event): CurrentSummary {
 
 /** Seed or advance the learning watermark from the caller's authoritative attempt log. */
 export function advanceAttemptWatermark(summary: Summary, sequence: number): CurrentSummary {
-  validateSummary(summary);
-  check(summary !== undefined, "summary");
-  const history = currentHistory(summary, summary.through);
-  integer(sequence, history.attemptThrough, Number.MAX_SAFE_INTEGER, "attempt watermark");
-  return consumeReceipt(history, sequence);
-}
-
-/** Inspect occupancy so callers can rotate before saturation. */
-export function withdrawalFilterStatus(summary: Summary): WithdrawalFilterStatus {
-  validateSummary(summary);
-  check(summary !== undefined, "summary");
-  const history = currentHistory(summary, summary.through);
-  const bitsSet = countSetBits(history.withdrawnIds);
-  return { generation: history.generation, bitsSet, bitCount: WITHDRAWN_ID_BITS, saturated: bitsSet === WITHDRAWN_ID_BITS };
-}
-
-/** Open a fresh generation for new attempts. Retried attempts keep their original generation. */
-export function rotateWithdrawalGeneration(summary: Summary): CurrentSummary {
-  validateSummary(summary);
-  check(summary !== undefined, "summary");
-  check(summary.version >= 5, "legacy attempt watermark migration");
-  const {
-    generation, through, baseline, recent, recentTruncatedThrough, attemptThrough, operationThrough, requestThrough, evidenceThrough,
-  } = currentHistory(summary, summary.through);
-  check(generation < Number.MAX_SAFE_INTEGER, "generation limit");
-  return {
-    version: 10,
-    generation: generation + 1,
-    through,
-    attemptThrough,
-    baseline,
-    recent,
-    withdrawals: [],
-    ...(operationThrough === undefined ? {} : { operationThrough }),
-    ...(requestThrough === undefined ? {} : { requestThrough }),
-    ...(evidenceThrough === undefined ? {} : { evidenceThrough }),
-    pendingOperations: [],
-    ...(recentTruncatedThrough === undefined ? {} : { recentTruncatedThrough }),
-  };
+  return advanceWatermark(summary, "attemptThrough", sequence);
 }
 
 /** Tally historical scrutiny in input order. Legacy confirmation markers have no effect. */
 export function replay(events: readonly ReplayEntry[], policy: Policy): ReplayReport {
+  return replayWithSummary(events, policy).report;
+}
+
+/** Replay once and return both the assessment tally and the final retained summary. */
+export function replayWithSummary(events: readonly ReplayEntry[], policy: Policy): ReplayResult {
   check(Array.isArray(events as unknown), "replay events");
   const resolved = resolvePolicy(policy);
   const levels = { ordinary: 0, unusual: 0, alarming: 0 };
@@ -242,5 +193,5 @@ export function replay(events: readonly ReplayEntry[], policy: Policy): ReplayRe
     }
     summary = next;
   }
-  return { levels, reasons };
+  return { report: { levels, reasons }, summary };
 }

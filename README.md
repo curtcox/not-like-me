@@ -117,6 +117,7 @@ To tolerate both a producer reissuing metadata and a mistaken journal record, al
 | `withdrawalFilterStatus(summary)` | `{ generation, bitsSet, bitCount, saturated }` for monitoring withdrawal filter occupancy. |
 | `rotateWithdrawalGeneration(summary)` | A new summary that opens the next generation for new attempts and retires previous generations. |
 | `replay(events, policy)` | `{ levels, reasons }` counting each level and reason code. Scores each attempt against its prior history. |
+| `replayWithSummary(events, policy)` | `{ report, summary }` from the same replay pass. The summary is `undefined` if replay produced no retained history. |
 
 Use `{}` for the default policy. Events require `action`, `time` (integer Unix milliseconds), `timeZone` (IANA name such as `UTC`), and `outcome` (`accepted`, `refused`, or `disputed`). Recording and replay also require the original `attempt` receipt. Optional fields include `target`, `deviceId`, `place` (a coarse region label), `eventIdentity`, and up to 32 `tags`. Generation-zero events can still use a legacy `id` or omit the ID. Categorical fields are case-sensitive tokens of 1–128 ASCII letters, digits, or characters from `:_./=+-`. Use opaque or caller-hashed identifiers for private values. Coordinates and free text have no fields in the summary. Tags and raw zone names are discarded.
 
@@ -169,7 +170,7 @@ A flood can crowd out older recent attempts. When attempts are evicted, the libr
 
 ## Development
 
-Run `npm ci` and `npm test`. The suite checks scrutiny rules and Fragment Kit scenario round trips with made-up data. Preview the same build that deploys to GitHub Pages with the following commands, then open [the local playground](http://localhost:4173/).
+Run `npm ci` and `npm run check`. This is the command used by CI and the GitHub Pages build. It checks architecture boundaries and source duplication, builds the playground, and runs the test suite with made-up data. Use `npm run check:architecture` for the static checks alone or `npm test` for the build and test suite. Preview the site with the following commands, then open [the local playground](http://localhost:4173/).
 
 ```sh
 npm run build:site

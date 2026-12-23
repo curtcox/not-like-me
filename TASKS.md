@@ -110,3 +110,24 @@
 - [x] Test the baseline outcomes and Fragment Kit link locally ^walkthrough-request-store-test after:walkthrough-request-store-error
 - [x] Verify the shareable step on GitHub Pages ^walkthrough-request-store-verify after:walkthrough-request-store-test
   Verified the comparison, fresh-browser Fragment Kit link, draft and JSON restore, and mobile layout.
+
+## Architecture review fixes
+
+- [x] Give the library sole ownership of replay dispatch ^architecture-replay
+  Produce the tally and final summary in one pass, preserve the existing `replay()` return shape, and have the playground consume the shared result. Verify parity for ordinary records, disputes, rotation, and legacy markers.
+- [x] Give one module ownership of the summary lifecycle ^architecture-summary
+  Consolidate version rules and state transitions. Make rotation preserve fields by default and explicitly reset generation-scoped state. Verify older-summary migrations and preservation of every sequence watermark across rotation.
+- [x] Define policy defaults, validation, and override behavior from one field definition ^architecture-policy
+  Derive field names and scalar override resolution from the definitions. Preserve per-reason weight merging, public policy types, and existing scoring behavior.
+
+## Architecture checks for builds and releases
+
+- [x] Evaluate tools that could flag the review findings ^architecture-check-research
+  Try duplication detection, dependency or ownership rules, and schema consistency checks against the pre-fix code or small fixtures. Record which checks catch replay duplication, state updates outside their owner, dropped summary fields, and repeated policy logic. For gaps in static analysis, evaluate targeted invariant tests. Compare false positives and maintenance cost.
+  On the original code, jscpd 5.4.4 reported two clones across the three watermark procedures. It reported zero clones after the fixes. dependency-cruiser 18.9.1 showed one playground dependency on the generated library entry point, which gave the same module edge for all its imported functions. Plain TypeScript compilation passed the original code. The targeted TypeScript AST checks flagged the playground's use of history mutators, summary construction in the API facade, and the eight repeated policy fallback expressions.
+  Adding a test field to the summary type without a version rule failed compilation. Removing the evidence watermark during rotation compiled successfully and failed the state-preservation test. These checks reuse the existing compiler and test runner.
+- [x] Add the selected architecture checks to the build ^architecture-check-build after:architecture-check-research,architecture-replay,architecture-summary,architecture-policy
+  Provide a repeatable local command, run it in pull-request and main-branch CI, and keep any tooling in development dependencies. Verify the checks pass on the fixed code and fail on representative regressions they are intended to catch.
+- [x] Gate the GitHub Pages release build on the same architecture checks ^architecture-check-release after:architecture-check-build
+  Run the shared command before artifact upload on both push and manual builds. Verify that a failed check prevents deployment and that a passing build still produces the site artifact.
+  Validated both workflow files with actionlint. In isolated local builds, the shared command rejected each injected regression and produced the Pages artifact with all tests passing on the fixed code.

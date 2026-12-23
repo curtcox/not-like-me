@@ -1,8 +1,6 @@
 import type {
-  AttemptReceipt, CurrentSummary, Event, ExtraSignal, HistoryEntry, OperationEvidence, OperationOrigin, OperationSummary,
-  RequestSummary, Summary, Withdrawal,
+  AttemptReceipt, Event, ExtraSignal, HistoryEntry, OperationEvidence, OperationOrigin,
 } from "./types.js";
-import { mayContainId, WITHDRAWN_ID_WORDS } from "./withdrawn-ids.js";
 
 export const HOUR = 3_600_000;
 export const DAY = 24 * HOUR;
@@ -13,12 +11,10 @@ export const RECENT_LIMIT = 128;
 export const PENDING_OPERATION_LIMIT = 128;
 export const WITHDRAWAL_LIMIT = 128;
 
-const MAX_TIME = 8_640_000_000_000_000;
+export const MAX_TIME = 8_640_000_000_000_000;
 const EVENT_IDENTITY_PREFIX = "v1:";
 const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const identityFields = ["action", "id", "target", "deviceId", "place"] as const;
-const entryFields = [...identityFields, "time", "hour", "weekday", "generation", "attempt"];
-const withdrawalEventFields = entryFields.filter(field => field !== "id");
+export const identityFields = ["action", "id", "target", "deviceId", "place"] as const;
 const eventFields = [...identityFields, "time", "timeZone", "outcome", "tags", "generation", "originGeneration", "eventIdentity", "attempt"];
 
 export type PreparedEvent = HistoryEntry | (Omit<HistoryEntry, "outcome"> & {
@@ -90,7 +86,7 @@ export function validateOperationOrigin(value: unknown): asserts value is Operat
   validateOperationData(value);
 }
 
-function validateOperationData(value: Record<string, unknown>): asserts value is Record<string, unknown> & OperationOrigin {
+export function validateOperationData(value: Record<string, unknown>): asserts value is Record<string, unknown> & OperationOrigin {
   integer(value.sequence, 1, Number.MAX_SAFE_INTEGER, "operation sequence");
   validateAttempt(value.attempt);
   integer(value.time, -MAX_TIME, MAX_TIME, "operation time");
@@ -100,7 +96,7 @@ export function numberIn(value: unknown, min: number, max: number, field: string
   check(typeof value === "number" && Number.isFinite(value) && value >= min && value <= max, field);
 }
 
-function identity(value: Record<string, unknown>): void {
+export function validateIdentity(value: Record<string, unknown>): void {
   token(value.action, "action");
   for (const field of identityFields.slice(1)) {
     if (value[field] !== undefined) token(value[field], field);
@@ -110,7 +106,7 @@ function identity(value: Record<string, unknown>): void {
 export function prepare(event: Event): PreparedInput {
   record(event, "event");
   fields(event, eventFields, "event fields");
-  identity(event);
+  validateIdentity(event);
   integer(event.time, -MAX_TIME, MAX_TIME, "event time");
   if (event.generation !== undefined) integer(event.generation, 0, Number.MAX_SAFE_INTEGER, "event generation");
   if (event.originGeneration !== undefined) integer(event.originGeneration, 0, Number.MAX_SAFE_INTEGER, "origin generation");
@@ -165,183 +161,8 @@ export function prepareEvidence(evidence: OperationEvidence): PreparedEvidence {
   return { sequence: evidence.sequence, event: { ...event, attempt } };
 }
 
-function validateEntryData(value: Record<string, unknown>, generation: number, attemptThrough: number): void {
-  identity(value);
-  integer(value.time, -MAX_TIME, MAX_TIME, "summary entry time");
-  integer(value.hour, 0, 23, "summary entry hour");
-  integer(value.weekday, 0, 6, "summary entry weekday");
-  if (value.generation !== undefined) integer(value.generation, 0, generation, "summary entry generation");
-  if (value.attempt !== undefined) {
-    validateAttempt(value.attempt, attemptThrough);
-    check(value.attempt.generation === (value.generation ?? 0) && value.attempt.id === value.id,
-      "summary entry attempt identity");
-  }
-}
-
-function validateEntry(value: unknown, generation: number, attemptThrough: number, recent = false): asserts value is HistoryEntry {
-  record(value, "summary entry");
-  fields(value, recent ? [...entryFields, "outcome", "baselineConfirmed"] : [...entryFields, "outcome"], "summary entry fields");
-  validateEntryData(value, generation, attemptThrough);
-  check(value.outcome === "accepted" || value.outcome === "refused", "summary entry outcome");
-  if (value.baselineConfirmed !== undefined) {
-    check(value.baselineConfirmed === true && value.outcome === "accepted" && value.attempt !== undefined, "baseline confirmation flag");
-  }
-}
-
 export function utcDay(time: number): number {
   return Math.floor(time / DAY);
-}
-
-export function matchesWithdrawal(withdrawal: Withdrawal, event: PreparedEvent): boolean {
-  if ("id" in withdrawal) return event.id === withdrawal.id;
-  const original = withdrawal.event;
-  if (original.attempt !== undefined) return event.attempt?.sequence === original.attempt.sequence;
-  return event.id === undefined && event.time === original.time && event.action === original.action
-    && event.target === original.target && event.deviceId === original.deviceId && event.place === original.place
-    && event.hour === original.hour && event.weekday === original.weekday;
-}
-
-function validateWithdrawals(summary: Exclude<Summary, { version: 1 }>, generation: number, attemptThrough: number): void {
-  check(Array.isArray(summary.withdrawals) && summary.withdrawals.length <= WITHDRAWAL_LIMIT, "withdrawal count");
-  const ids = new Set<string>();
-  const anonymous: Withdrawal[] = [];
-  let previousTime = -Infinity;
-  for (const withdrawal of summary.withdrawals) {
-    record(withdrawal as unknown, "withdrawal");
-    integer(withdrawal.at, -MAX_TIME, summary.through, "withdrawal time");
-    check(withdrawal.at >= previousTime && utcDay(summary.through) - utcDay(withdrawal.at) < BASELINE_DAYS,
-      "withdrawal age or order");
-    previousTime = withdrawal.at;
-    if (Object.hasOwn(withdrawal, "id") && "id" in withdrawal) {
-      fields(withdrawal, ["at", "id"], "withdrawal fields");
-      token(withdrawal.id, "withdrawn ID");
-      check(!ids.has(withdrawal.id), "duplicate withdrawn ID");
-      if (summary.version !== 2) check(mayContainId(summary.withdrawnIds, withdrawal.id), "withdrawn ID filter coverage");
-      ids.add(withdrawal.id);
-    } else {
-      check("event" in withdrawal, "withdrawal selector");
-      fields(withdrawal, ["at", "event"], "withdrawal fields");
-      record(withdrawal.event, "withdrawal event");
-      fields(withdrawal.event, withdrawalEventFields, "withdrawal event fields");
-      validateEntryData(withdrawal.event, generation, attemptThrough);
-      check((withdrawal.event.generation ?? 0) === generation, "withdrawal event generation");
-      check(withdrawal.at === summary.through && withdrawal.event.time === withdrawal.at, "withdrawal event time");
-      anonymous.push(withdrawal);
-    }
-  }
-  if (ids.size === 0 && anonymous.length === 0) return;
-  for (const entry of [...summary.baseline, ...summary.recent]) {
-    if ((entry.generation ?? 0) !== generation) continue;
-    check(entry.id === undefined ? !anonymous.some(withdrawal => matchesWithdrawal(withdrawal, entry)) : !ids.has(entry.id),
-      "withdrawn entry in history");
-  }
-}
-
-export function validateSummary(summary: Summary | undefined): void {
-  if (summary === undefined) return;
-  record(summary as unknown, "summary");
-  check([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].includes(summary.version), "summary version");
-  const commonFields = ["version", "through", "baseline", "recent"];
-  if (summary.version !== 1) commonFields.push("withdrawals", "recentTruncatedThrough");
-  if (summary.version >= 3) commonFields.push("withdrawnIds", "anonymousWithdrawalOverflow");
-  if (summary.version >= 4) commonFields.push("generation");
-  if (summary.version >= 5) commonFields.push("attemptThrough");
-  if (summary.version >= 8) commonFields.push("operationThrough", "pendingOperations");
-  if (summary.version >= 9) commonFields.push("requestThrough");
-  if (summary.version === 10) commonFields.push("evidenceThrough");
-  fields(summary, commonFields, "summary fields");
-  const generation = "generation" in summary ? summary.generation : 0;
-  const attemptThrough = "attemptThrough" in summary ? summary.attemptThrough : 0;
-  integer(generation, 0, Number.MAX_SAFE_INTEGER, "summary generation");
-  integer(attemptThrough, 0, Number.MAX_SAFE_INTEGER, "attempt watermark");
-  integer(summary.through, -MAX_TIME, MAX_TIME, "summary watermark");
-  check(Array.isArray(summary.baseline) && summary.baseline.length <= BASELINE_DAYS * DAILY_SAMPLES, "baseline size");
-  check(Array.isArray(summary.recent) && summary.recent.length <= RECENT_LIMIT, "recent size");
-
-  let priorTime = -Infinity;
-  let priorAttempt = 0;
-  let priorDay = -Infinity;
-  let samplesToday = 0;
-  const lastByAction = new Map<string, number>();
-  for (const entry of summary.baseline) {
-    validateEntry(entry, generation, attemptThrough);
-    if (entry.attempt !== undefined) {
-      check(entry.attempt.sequence > priorAttempt, "baseline attempt order");
-      priorAttempt = entry.attempt.sequence;
-    }
-    const day = utcDay(entry.time);
-    check(entry.outcome === "accepted" && entry.time >= priorTime && entry.time <= summary.through
-      && utcDay(summary.through) - day < BASELINE_DAYS, "baseline entry");
-    if (day !== priorDay) samplesToday = 0;
-    check(++samplesToday <= DAILY_SAMPLES, "daily sample count");
-    check(entry.time - (lastByAction.get(entry.action) ?? -Infinity) >= DAY, "baseline action spacing");
-    lastByAction.set(entry.action, entry.time);
-    priorTime = entry.time;
-    priorDay = day;
-  }
-
-  priorTime = -Infinity;
-  priorAttempt = 0;
-  for (const entry of summary.recent) {
-    validateEntry(entry, generation, attemptThrough, summary.version === 6);
-    if (entry.attempt !== undefined) {
-      check(entry.attempt.sequence > priorAttempt, "recent attempt order");
-      priorAttempt = entry.attempt.sequence;
-    }
-    check(entry.time >= priorTime && entry.time <= summary.through
-      && summary.through - entry.time <= RECENT_DAYS * DAY, "recent entry");
-    priorTime = entry.time;
-  }
-  if (summary.version !== 1 && summary.version !== 2) {
-    check(summary.anonymousWithdrawalOverflow === undefined || summary.anonymousWithdrawalOverflow === true,
-      "anonymous withdrawal overflow");
-    if (summary.withdrawnIds !== undefined) {
-      check(Array.isArray(summary.withdrawnIds) && summary.withdrawnIds.length === WITHDRAWN_ID_WORDS, "withdrawn ID filter size");
-      for (const word of summary.withdrawnIds) integer(word, 0, 0xffffffff, "withdrawn ID filter word");
-    }
-  }
-  if (summary.version !== 1) {
-    if (summary.recentTruncatedThrough !== undefined) {
-      integer(summary.recentTruncatedThrough, Math.max(-MAX_TIME, summary.through - DAY),
-        summary.recent[0]?.time ?? summary.through, "recent truncation time");
-    }
-    validateWithdrawals(summary, generation, attemptThrough);
-  }
-  if (summary.version === 8 || summary.version === 9 || summary.version === 10) validatePendingOperations(summary);
-  if (summary.version === 10 && summary.evidenceThrough !== undefined) {
-    integer(summary.evidenceThrough, 0, Number.MAX_SAFE_INTEGER, "evidence watermark");
-  }
-}
-
-function validatePendingOperations(summary: OperationSummary | RequestSummary | CurrentSummary): void {
-  const through = summary.operationThrough;
-  const requestThrough = summary.version !== 8 ? summary.requestThrough : undefined;
-  if (through !== undefined) integer(through, 0, Number.MAX_SAFE_INTEGER, "operation watermark");
-  if (requestThrough !== undefined) integer(requestThrough, 0, Number.MAX_SAFE_INTEGER, "request watermark");
-  check(Array.isArray(summary.pendingOperations) && summary.pendingOperations.length <= PENDING_OPERATION_LIMIT,
-    "pending operations size");
-  let previous = 0;
-  let previousRequest = 0;
-  const attempts = new Set<number>();
-  for (const pending of summary.pendingOperations) {
-    if (summary.version !== 8) {
-      record(pending, "pending operation");
-      fields(pending, ["sequence", "attempt", "time", "requestSequence"], "pending operation fields");
-      validateOperationData(pending);
-      check(requestThrough !== undefined, "request watermark initialization");
-      integer(pending.requestSequence, previousRequest + 1, requestThrough, "pending request sequence");
-      previousRequest = pending.requestSequence;
-    } else {
-      validateOperationOrigin(pending);
-    }
-    check(through !== undefined && pending.sequence > previous && pending.sequence <= through,
-      "pending operation sequence");
-    check(pending.attempt.generation === summary.generation && summary.through - pending.time <= RECENT_DAYS * DAY,
-      "pending operation generation or age");
-    check(!attempts.has(pending.attempt.sequence), "duplicate pending attempt");
-    attempts.add(pending.attempt.sequence);
-    previous = pending.sequence;
-  }
 }
 
 export function validateSignals(signals: readonly ExtraSignal[]): void {
