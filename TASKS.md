@@ -32,3 +32,9 @@
 - [x] Reproduce learning from a stale retry stamped with the current generation ^restamp-review
 - [x] Scope learning and disputes to the original generation ^restamp-fix after:restamp-review
 - [x] Verify the regressions and push to main ^restamp-delivery after:restamp-fix
+
+## Bind generation to event identity
+
+- [x] Reproduce learning after an origin-generation overwrite ^identity-review
+- [x] Require a bound identity for learning after rotation and scope disputes by that identity ^identity-fix after:identity-review
+- [x] Verify regressions and push to main ^identity-delivery after:identity-fix

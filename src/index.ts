@@ -9,6 +9,8 @@ import type {
 import { check, fields, prepare, validateSignals, validateSummary } from "./validation.js";
 import { countSetBits, WITHDRAWN_ID_BITS } from "./withdrawn-ids.js";
 
+export { createEventIdentity } from "./validation.js";
+
 export type {
   Assessment, CurrentSummary, Event, Expectations, ExtraSignal, FilteredSummary, HistoryEntry, LegacySummary, Level,
   Outcome, Policy, PreviousSummary, Reason, ReplayEntry, ReplayReport, Summary, WeightedReasonCode, Withdrawal,
@@ -22,7 +24,7 @@ export function summarize(summary: Summary | undefined, event: Event): CurrentSu
   const prepared = input.event;
   const status = generationStatus(input, summary);
   if (summary !== undefined && status !== "active") {
-    check(status !== "unverified" || prepared.outcome !== "disputed", "dispute origin generation");
+    check(status !== "unverified" || prepared.outcome !== "disputed", "dispute event identity");
     const history = currentHistory(summary, summary.through);
     return prepared.outcome === "disputed" ? withdraw(history, prepared) : history;
   }
@@ -58,7 +60,7 @@ export function removeDisputed(summary: Summary, event: Event): CurrentSummary {
   validateSummary(summary);
   check(summary !== undefined, "summary");
   const input = prepare(event);
-  check(generationStatus(input, summary) !== "unverified", "dispute origin generation");
+  check(generationStatus(input, summary) !== "unverified", "dispute event identity");
   return withdraw(currentHistory(summary, summary.through), input.event);
 }
 
@@ -106,7 +108,7 @@ export function replay(events: readonly ReplayEntry[], policy: Policy): ReplayRe
     const prepared = input.event;
     const status = generationStatus(input, summary);
     if (status !== "active" && summary !== undefined) {
-      check(status !== "unverified" || prepared.outcome !== "disputed", "dispute origin generation");
+      check(status !== "unverified" || prepared.outcome !== "disputed", "dispute event identity");
       if (prepared.outcome === "disputed") summary = withdraw(summary, prepared);
       continue;
     }

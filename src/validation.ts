@@ -10,11 +10,12 @@ export const RECENT_LIMIT = 128;
 export const WITHDRAWAL_LIMIT = 128;
 
 const MAX_TIME = 8_640_000_000_000_000;
+const EVENT_IDENTITY_PREFIX = "v1:";
 const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const identityFields = ["action", "id", "target", "deviceId", "place"] as const;
 const entryFields = [...identityFields, "time", "hour", "weekday", "generation"];
 const withdrawalEventFields = entryFields.filter(field => field !== "id");
-const eventFields = [...identityFields, "time", "timeZone", "outcome", "tags", "generation", "originGeneration"];
+const eventFields = [...identityFields, "time", "timeZone", "outcome", "tags", "generation", "originGeneration", "eventIdentity"];
 
 export type PreparedEvent = HistoryEntry | (Omit<HistoryEntry, "outcome"> & {
   readonly outcome: "disputed";
@@ -48,6 +49,24 @@ export function integer(value: unknown, min: number, max: number, field: string)
   check(typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max, field);
 }
 
+/** Encode the stable ID and its generation when an event first originates. */
+export function createEventIdentity(generation: number, id: string): string {
+  integer(generation, 0, Number.MAX_SAFE_INTEGER, "event identity generation");
+  token(id, "event identity ID");
+  return `${EVENT_IDENTITY_PREFIX}${generation}:${id}`;
+}
+
+function parseEventIdentity(value: unknown): { generation: number; id: string } {
+  check(typeof value === "string" && value.length <= EVENT_IDENTITY_PREFIX.length + 16 + 1 + 128
+    && value.startsWith(EVENT_IDENTITY_PREFIX), "event identity");
+  const separator = value.indexOf(":", EVENT_IDENTITY_PREFIX.length);
+  check(separator > EVENT_IDENTITY_PREFIX.length, "event identity separator");
+  const generation = Number(value.slice(EVENT_IDENTITY_PREFIX.length, separator));
+  const id = value.slice(separator + 1);
+  check(value === createEventIdentity(generation, id), "event identity format");
+  return { generation, id };
+}
+
 export function numberIn(value: unknown, min: number, max: number, field: string): asserts value is number {
   check(typeof value === "number" && Number.isFinite(value) && value >= min && value <= max, field);
 }
@@ -66,6 +85,7 @@ export function prepare(event: Event): PreparedInput {
   integer(event.time, -MAX_TIME, MAX_TIME, "event time");
   if (event.generation !== undefined) integer(event.generation, 0, Number.MAX_SAFE_INTEGER, "event generation");
   if (event.originGeneration !== undefined) integer(event.originGeneration, 0, Number.MAX_SAFE_INTEGER, "origin generation");
+  const bound = event.eventIdentity === undefined ? undefined : parseEventIdentity(event.eventIdentity);
   check(event.outcome === "accepted" || event.outcome === "refused" || event.outcome === "disputed", "outcome");
   if (event.tags !== undefined) {
     check(Array.isArray(event.tags) && event.tags.length <= 32, "tags");
@@ -85,21 +105,21 @@ export function prepare(event: Event): PreparedInput {
   integer(hour, 0, 23, "local hour");
   integer(weekday, 0, 6, "local weekday");
 
+  const id = bound?.id ?? event.id;
   const prepared: PreparedEvent = {
     action: event.action,
     time: event.time,
     outcome: event.outcome,
     hour,
     weekday,
-    ...(event.originGeneration === undefined ? {} : { generation: event.originGeneration }),
+    ...(bound === undefined ? {} : { generation: bound.generation }),
     ...(event.target === undefined ? {} : { target: event.target }),
     ...(event.deviceId === undefined ? {} : { deviceId: event.deviceId }),
     ...(event.place === undefined ? {} : { place: event.place }),
-    ...(event.id === undefined ? {} : { id: event.id }),
+    ...(id === undefined ? {} : { id }),
   };
-  if (event.originGeneration === undefined && event.generation !== undefined && event.generation > 0) {
-    return { event: prepared, unverifiedGeneration: event.generation };
-  }
+  const stamp = Math.max(event.generation ?? 0, event.originGeneration ?? 0);
+  if (bound === undefined && stamp > 0) return { event: prepared, unverifiedGeneration: stamp };
   return { event: prepared };
 }
 

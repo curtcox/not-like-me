@@ -23,7 +23,7 @@ export function score(
     reasons.push({ code: "not_enough_history", text: "not enough history", weight: 0 });
   }
   if (suppression === "unverified_event_generation") {
-    reasons.push({ code: "unverified_event_generation", text: "This event is missing its generation at origination.", weight: 0 });
+    reasons.push({ code: "unverified_event_generation", text: "This event is missing an identity bound to its generation.", weight: 0 });
   } else if (event.outcome === "disputed") {
     reasons.push({ code: "disputed_event", text: "This event is disputed.", weight: 0 });
   } else if (suppression === "possible_disputed_event") {

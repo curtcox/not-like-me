@@ -12,12 +12,14 @@ export interface Event {
   readonly place?: string;
   readonly outcome: Outcome;
   readonly tags?: readonly string[];
-  /** Stable caller-assigned identifier. Reuse it for retries of the same event. */
+  /** Legacy generation-zero ID. A bound event identity supplies the ID when present. */
   readonly id?: string;
-  /** Legacy incoming stamp. A positive stamp alone cannot establish the event's origin. */
+  /** Legacy incoming stamp. A positive stamp without a bound identity prevents learning. */
   readonly generation?: number;
-  /** Persisted generation assigned once at origination. Required for learning in positive generations. */
+  /** Legacy origin stamp. A positive stamp without a bound identity prevents learning. */
   readonly originGeneration?: number;
+  /** ID and generation encoded together at origination by createEventIdentity. Reuse unchanged. */
+  readonly eventIdentity?: string;
 }
 
 export interface HistoryEntry {
