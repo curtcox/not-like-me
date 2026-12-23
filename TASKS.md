@@ -80,4 +80,5 @@
 - [x] Find the published Fragment Kit release and verify Pages configuration ^playground-research
 - [x] Build the playground, guide, and scenario transfer ^playground-build after:playground-research
 - [x] Answer who, what, when, where, why, and how in the README and site ^playground-guide after:playground-build
-- [/] Test browser interactions and verify the Pages deployment ^playground-deploy after:playground-guide
+- [x] Test browser interactions and verify the Pages deployment ^playground-deploy after:playground-guide
+  Verified on the published site with Chrome, including draft recovery, shared links, JSON transfer, and mobile layout.
