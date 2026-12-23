@@ -131,3 +131,7 @@
 - [x] Gate the GitHub Pages release build on the same architecture checks ^architecture-check-release after:architecture-check-build
   Run the shared command before artifact upload on both push and manual builds. Verify that a failed check prevents deployment and that a passing build still produces the site artifact.
   Validated both workflow files with actionlint. In isolated local builds, the shared command rejected each injected regression and produced the Pages artifact with all tests passing on the fixed code.
+
+## Playground favicon
+
+- [x] Add the playground brand mark as a favicon resolved relative to the Pages site ^playground-favicon
