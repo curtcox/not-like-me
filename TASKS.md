@@ -94,4 +94,5 @@
 
 - [x] Show how a fresh, matching journal row can teach the baseline for a stale retry ^walkthrough-journal-error
 - [x] Verify the regression and step sharing locally ^walkthrough-journal-test after:walkthrough-journal-error
-- [/] Verify the shareable step on GitHub Pages ^walkthrough-journal-verify after:walkthrough-journal-test
+- [x] Verify the shareable step on GitHub Pages ^walkthrough-journal-verify after:walkthrough-journal-test
+  Verified the baseline and assessment change, fresh-browser Fragment Kit link, draft and JSON restore, and mobile layout.
