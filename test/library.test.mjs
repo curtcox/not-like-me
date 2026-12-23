@@ -220,10 +220,12 @@ test("invalid events, policies, signals, chronology, and corrupt summaries throw
     assert.throws(() => assess(candidate, summary, {}, [{ code: "extra:test", text: "Test signal.", weight }]));
   }
   for (const bad of [
-    null, { ...summary, version: 2 }, { ...summary, through: NaN }, { ...summary, recent: Array(129).fill(summary.recent[0]) },
+    null, { ...summary, version: 3 }, { ...summary, through: NaN }, { ...summary, recent: Array(129).fill(summary.recent[0]) },
     { ...summary, baseline: [{ ...summary.baseline[0], outcome: "refused" }] },
     { ...summary, baseline: [summary.baseline[0], summary.baseline[0]] },
     { ...summary, recent: [{ ...summary.recent[0], hour: 24 }] },
+    { ...summary, withdrawals: [{ at: summary.through + 1, id: "event-amber" }] },
+    { ...summary, recentTruncatedThrough: summary.through + 1 },
   ]) assert.throws(() => assess(candidate, bad, {}));
   assert.deepEqual(assess(candidate, JSON.parse(JSON.stringify(summary)), {}), assess(candidate, summary, {}));
 });
@@ -277,4 +279,103 @@ test("property: adding valid signals never lowers the level or removes an existi
     if (after.level !== before.level) raised++;
   }
   assert.ok(raised > 0, "generated cases should include actual increases");
+});
+
+test("an unrelated accepted flood cannot make evicted refusals look ordinary", () => {
+  const time = START + 7 * DAY;
+  const candidate = event(time + HOUR);
+  const summary = learn([
+    event(time, { outcome: "refused" }),
+    event(time + MINUTE, { outcome: "refused" }),
+  ], regularHistory());
+  assert.deepEqual(codes(assess(candidate, summary, {})), ["recent_refusals"]);
+
+  const flood = Array.from({ length: 130 }, (_, index) =>
+    event(time + 2 * MINUTE + index, { action: "example:report:refresh" }));
+  const flooded = learn(flood, summary);
+  assert.deepEqual(flooded.baseline.slice(0, -1), summary.baseline);
+  const result = assess(candidate, flooded, {});
+  assert.equal(result.level, "unusual");
+  assert.deepEqual(codes(result), ["recent_history_truncated"]);
+  const nextDay = event(time + DAY + 4 * MINUTE);
+  assert.deepEqual(assess(nextDay, flooded, {}), { level: "ordinary", reasons: [] });
+});
+
+test("a late dispute removes both ledgers and stale accepted or refused copies add no evidence", () => {
+  const time = START + 7 * DAY;
+  const disputed = event(time, { id: "event-poppy", deviceId: "device-poppy" });
+  const later = event(time + 2 * DAY);
+  const prior = learn([disputed, later], regularHistory());
+  const corrected = summarize(prior, { ...disputed, outcome: "disputed" });
+  assert.deepEqual(corrected, removeDisputed(prior, disputed));
+  assert.equal(corrected.through, later.time);
+  assert.ok(corrected.baseline.every(entry => entry.id !== disputed.id));
+  assert.ok(corrected.recent.every(entry => entry.id !== disputed.id));
+
+  const stale = { ...disputed, time: later.time + DAY };
+  const serialized = JSON.parse(JSON.stringify(corrected));
+  assert.equal(assess(stale, serialized, {}).level, "unusual");
+  assert.deepEqual(codes(assess(stale, serialized, {})), ["disputed_event"]);
+  const ignored = learn([stale, { ...stale, outcome: "refused" }], serialized);
+  assert.deepEqual(ignored, corrected);
+  assert.deepEqual(summarize(ignored, { ...stale, time: later.time + 61 * DAY }), corrected);
+  assert.throws(() => assess(stale, { ...corrected, baseline: prior.baseline }, {}), /withdrawn entry/);
+});
+
+test("an ID-less withdrawal blocks a retry at the watermark without matching a different event", () => {
+  const time = START + 7 * DAY;
+  const original = event(time, { deviceId: "device-cobalt" });
+  const summary = summarize(regularHistory(), original);
+  const withdrawn = removeDisputed(summary, original);
+  assert.deepEqual(summarize(withdrawn, original), withdrawn);
+  assert.deepEqual(codes(assess(original, withdrawn, {})), ["disputed_event"]);
+  const different = summarize(withdrawn, { ...original, deviceId: "device-ochre" });
+  assert.equal(different.baseline.at(-1).deviceId, "device-ochre");
+  const advanced = summarize(different, event(time + 1));
+  assert.deepEqual(advanced.withdrawals, []);
+  assert.throws(() => summarize(advanced, original), /chronology/);
+});
+
+test("replay counts a retained ID once and excludes future copies after a dispute", () => {
+  const first = event(START, { id: "event-marigold" });
+  const retry = { ...first, time: START + DAY };
+  const later = event(START + 2 * DAY);
+  const dispute = { ...first, outcome: "disputed" };
+  const report = replay([first, retry, later, dispute, { ...retry, time: START + 3 * DAY }], {
+    minHistoryDays: 1,
+  });
+  assert.deepEqual(report, {
+    levels: { ordinary: 1, unusual: 1, alarming: 0 },
+    reasons: { not_enough_history: 1 },
+  });
+  const repeated = learn([first, retry]);
+  assert.equal(repeated.baseline.length, 1);
+  assert.equal(repeated.recent.length, 1);
+});
+
+test("version 1 summaries remain usable and a full legacy ledger is treated conservatively", () => {
+  const current = regularHistory();
+  const legacy = { version: 1, through: current.through, baseline: current.baseline, recent: current.recent };
+  const candidate = event(START + 7 * DAY);
+  assert.deepEqual(assess(candidate, legacy, {}), assess(candidate, current, {}));
+  const migrated = summarize(legacy, candidate);
+  assert.equal(migrated.version, 2);
+  assert.deepEqual(migrated.withdrawals, []);
+  const recentEntry = summarize(undefined, event(candidate.time, {
+    action: "example:report:refresh",
+  })).recent[0];
+  const full = { ...legacy, through: candidate.time, recent: Array(128).fill(recentEntry) };
+  assert.deepEqual(codes(assess(candidate, full, {})), ["recent_history_truncated"]);
+});
+
+test("withdrawal records are bounded and expire with the baseline horizon", () => {
+  const time = START + 7 * DAY;
+  const base = summarize(regularHistory(), event(time));
+  const markers = Array.from({ length: 130 }, (_, index) =>
+    event(time, { id: `event-birch-${index}`, outcome: "disputed" }));
+  const summary = learn(markers, base);
+  assert.equal(summary.withdrawals.length, 128);
+  assert.deepEqual(summary.withdrawals[0], { at: time, id: "event-birch-2" });
+  assert.deepEqual(summary.withdrawals.at(-1), { at: time, id: "event-birch-129" });
+  assert.deepEqual(summarize(summary, event(time + 60 * DAY)).withdrawals, []);
 });

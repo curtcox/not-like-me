@@ -1,4 +1,4 @@
-import type { Event, ExtraSignal, HistoryEntry, Summary } from "./types.js";
+import type { CurrentSummary, Event, ExtraSignal, HistoryEntry, Summary, Withdrawal } from "./types.js";
 
 export const HOUR = 3_600_000;
 export const DAY = 24 * HOUR;
@@ -6,11 +6,13 @@ export const BASELINE_DAYS = 60;
 export const DAILY_SAMPLES = 16;
 export const RECENT_DAYS = 7;
 export const RECENT_LIMIT = 128;
+export const WITHDRAWAL_LIMIT = 128;
 
 const MAX_TIME = 8_640_000_000_000_000;
 const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const identityFields = ["action", "id", "target", "deviceId", "place"] as const;
-const entryFields = [...identityFields, "time", "hour", "weekday", "outcome"];
+const entryFields = [...identityFields, "time", "hour", "weekday"];
+const withdrawalEventFields = entryFields.filter(field => field !== "id");
 const eventFields = [...identityFields, "time", "timeZone", "outcome", "tags"];
 
 export type PreparedEvent = HistoryEntry | (Omit<HistoryEntry, "outcome"> & {
@@ -88,13 +90,17 @@ export function prepare(event: Event): PreparedEvent {
   };
 }
 
-function validateEntry(value: unknown): asserts value is HistoryEntry {
-  record(value, "summary entry");
-  fields(value, entryFields, "summary entry fields");
+function validateEntryData(value: Record<string, unknown>): void {
   identity(value);
   integer(value.time, -MAX_TIME, MAX_TIME, "summary entry time");
   integer(value.hour, 0, 23, "summary entry hour");
   integer(value.weekday, 0, 6, "summary entry weekday");
+}
+
+function validateEntry(value: unknown): asserts value is HistoryEntry {
+  record(value, "summary entry");
+  fields(value, [...entryFields, "outcome"], "summary entry fields");
+  validateEntryData(value);
   check(value.outcome === "accepted" || value.outcome === "refused", "summary entry outcome");
 }
 
@@ -102,11 +108,54 @@ export function utcDay(time: number): number {
   return Math.floor(time / DAY);
 }
 
+export function matchesWithdrawal(withdrawal: Withdrawal, event: PreparedEvent): boolean {
+  if ("id" in withdrawal) return event.id === withdrawal.id;
+  const original = withdrawal.event;
+  return event.id === undefined && event.time === original.time && event.action === original.action
+    && event.target === original.target && event.deviceId === original.deviceId && event.place === original.place
+    && event.hour === original.hour && event.weekday === original.weekday;
+}
+
+function validateWithdrawals(summary: CurrentSummary): void {
+  check(Array.isArray(summary.withdrawals) && summary.withdrawals.length <= WITHDRAWAL_LIMIT, "withdrawal count");
+  const ids = new Set<string>();
+  const anonymous: Withdrawal[] = [];
+  let previousTime = -Infinity;
+  for (const withdrawal of summary.withdrawals) {
+    record(withdrawal as unknown, "withdrawal");
+    integer(withdrawal.at, -MAX_TIME, summary.through, "withdrawal time");
+    check(withdrawal.at >= previousTime && utcDay(summary.through) - utcDay(withdrawal.at) < BASELINE_DAYS,
+      "withdrawal age or order");
+    previousTime = withdrawal.at;
+    if (Object.hasOwn(withdrawal, "id") && "id" in withdrawal) {
+      fields(withdrawal, ["at", "id"], "withdrawal fields");
+      token(withdrawal.id, "withdrawn ID");
+      check(!ids.has(withdrawal.id), "duplicate withdrawn ID");
+      ids.add(withdrawal.id);
+    } else {
+      check("event" in withdrawal, "withdrawal selector");
+      fields(withdrawal, ["at", "event"], "withdrawal fields");
+      record(withdrawal.event, "withdrawal event");
+      fields(withdrawal.event, withdrawalEventFields, "withdrawal event fields");
+      validateEntryData(withdrawal.event);
+      check(withdrawal.at === summary.through && withdrawal.event.time === withdrawal.at, "withdrawal event time");
+      anonymous.push(withdrawal);
+    }
+  }
+  if (ids.size === 0 && anonymous.length === 0) return;
+  for (const entry of [...summary.baseline, ...summary.recent]) {
+    check(entry.id === undefined ? !anonymous.some(withdrawal => matchesWithdrawal(withdrawal, entry)) : !ids.has(entry.id),
+      "withdrawn entry in history");
+  }
+}
+
 export function validateSummary(summary: Summary | undefined): void {
   if (summary === undefined) return;
-  record(summary, "summary");
-  fields(summary, ["version", "through", "baseline", "recent"], "summary fields");
-  check(summary.version === 1, "summary version");
+  record(summary as unknown, "summary");
+  check(summary.version === 1 || summary.version === 2, "summary version");
+  const commonFields = ["version", "through", "baseline", "recent"];
+  fields(summary, summary.version === 1 ? commonFields : [...commonFields, "withdrawals", "recentTruncatedThrough"],
+    "summary fields");
   integer(summary.through, -MAX_TIME, MAX_TIME, "summary watermark");
   check(Array.isArray(summary.baseline) && summary.baseline.length <= BASELINE_DAYS * DAILY_SAMPLES, "baseline size");
   check(Array.isArray(summary.recent) && summary.recent.length <= RECENT_LIMIT, "recent size");
@@ -134,6 +183,13 @@ export function validateSummary(summary: Summary | undefined): void {
     check(entry.time >= priorTime && entry.time <= summary.through
       && summary.through - entry.time <= RECENT_DAYS * DAY, "recent entry");
     priorTime = entry.time;
+  }
+  if (summary.version === 2) {
+    if (summary.recentTruncatedThrough !== undefined) {
+      integer(summary.recentTruncatedThrough, Math.max(-MAX_TIME, summary.through - DAY),
+        summary.recent[0]?.time ?? summary.through, "recent truncation time");
+    }
+    validateWithdrawals(summary);
   }
 }
 

@@ -50,7 +50,7 @@ try {
 // Add the application's verification for level alongside its existing checks.
 ```
 
-Assess before recording the attempt. The candidate's accepted or refused outcome has no effect on its score. Once the actual outcome is known, use `summarize(summary, { ...attempt, outcome })` and persist the returned summary. Keep one summary per user and serialize updates for that user. A fresh user starts with `undefined`. Pass events in ascending timestamp order, and use input order for equal timestamps.
+Assess before recording the attempt. The candidate's accepted or refused outcome has no effect on its score. Once the actual outcome is known, use `summarize(summary, { ...attempt, outcome })` and persist the returned summary. Keep one summary per user and serialize updates for that user. A fresh user starts with `undefined`. Pass attempts in ascending timestamp order and use input order for equal timestamps. Dispute markers may refer back to an earlier timestamp.
 
 ## Public API
 
@@ -63,15 +63,17 @@ Assess before recording the attempt. The candidate's accepted or refused outcome
 
 Use `{}` for the default policy. Events require `action`, `time` (integer Unix milliseconds), `timeZone` (IANA name such as `UTC`), and `outcome` (`accepted`, `refused`, or `disputed`). Optional fields are `target`, `deviceId`, `place` (a coarse region label), `id`, and up to 32 `tags`. Categorical fields are case-sensitive tokens of 1–128 ASCII letters, digits, or characters from `:_./=+-`. Use opaque or caller-hashed identifiers for private values. Coordinates and free text have no fields in the summary. Tags and raw zone names are discarded.
 
-**Bad input or a corrupt summary throws. Callers must treat an error as `unusual` and add that level's verification.** Store the summary as JSON and pass it back without editing it.
+**Bad input or a corrupt summary throws. Callers must treat an error as `unusual` and add that level's verification.** Store the summary as JSON and pass it back without editing it. Version 1 summaries still work. Writes emit version 2, which tracks withdrawals and recent ledger truncation. A full version 1 recent ledger is treated as potentially truncated.
 
-Give events unique IDs within each user's history for precise withdrawal. With an ID, withdrawal removes all matching IDs. Without one, it removes every retained ID-less row matching the timestamp, action, target, device, place, and derived local hour and weekday. A chronological `disputed` event also triggers withdrawal through `summarize`. Keep the withdrawn record marked as disputed in the source history so it cannot be submitted again as accepted. Rebuild from corrected events in order if you need to recover evidence the bounded summary skipped or evicted.
+Give events unique IDs within each user's history and reuse the same ID for retries. A retry of a retained ID adds no evidence. Withdrawal removes all rows matching the ID. Without an ID, withdrawal removes every retained ID-less row matching the timestamp, action, target, device, place, and derived local hour and weekday. To withdraw an older event, pass the original event to `removeDisputed` or pass it with `outcome: "disputed"` to `summarize`. Either form preserves the existing timestamp watermark for an older event.
 
-Use `replay` to tune expectations before enforcement. Refused attempts are evaluated and recorded as risk evidence. Dispute markers update the summary without incrementing counts. Withdrawal affects subsequent assessments, so a later marker leaves earlier tally entries intact. For a replay that excludes affected attempts from the outset, pass the corrected history.
+The summary remembers up to 128 withdrawal records. ID records expire after 60 UTC dates, and ID-less records expire when the watermark advances because older attempts already fail chronology. Copies of retained withdrawals add no evidence and receive `unusual` if assessed. Keep disputes in the application's source history so stale copies remain excluded after the summary forgets a withdrawal. Rebuild from corrected events in order if you need to recover evidence the bounded summary skipped or evicted.
+
+Use `replay` to tune expectations before enforcement. Refused attempts are evaluated and recorded as risk evidence. Dispute markers update the summary without incrementing counts. Copies of retained IDs and withdrawals are also omitted from replay tallies. Withdrawal affects subsequent assessments, so a later marker leaves earlier tally entries intact. For a replay that excludes affected attempts from the outset, pass the corrected history.
 
 ## Scoring and policy
 
-The baseline holds the most recent 60 UTC dates, up to 16 accepted samples per date and one sample per action in any rolling 24 hours. The recent ledger holds the latest 128 attempts within seven elapsed days. A refusal can contribute to risk signals but cannot teach the baseline. Cold history stays `unusual` with the reason `not enough history`, even with extra signals.
+The baseline holds the most recent 60 UTC dates, up to 16 accepted samples per date and one sample per action in any rolling 24 hours. The recent ledger holds the latest 128 attempts within seven elapsed days. If its capacity limit evicts evidence from the prior 24 hours, the level stays at least `unusual` with `recent_history_truncated` when there is sufficient baseline history. A refusal contributes to risk signals only. Cold history stays `unusual` with the reason `not enough history`, even with extra signals.
 
 The rules look for first appearances of an action, target, device, or place and of action–target, action–device, action–place, and device–place pairs. “First” means absent from the retained baseline. Hour comparisons wrap at midnight and weekday comparisons use the event's local calendar. Local buckets use the host's IANA time-zone data. Rate, burst, and gap checks use elapsed time, including across daylight-saving transitions.
 
@@ -94,7 +96,7 @@ Callers can pass up to 64 extra signals with unique `extra:`-prefixed codes, des
 
 An attacker who imitates established behaviour may receive an `ordinary` result. Coercion during normal hours may also look ordinary. The library sees the event attributes the app supplies. It cannot verify device ownership, establish the authenticity of an identifier or coarse place, or determine who is acting. Use app-controlled timestamps, outcomes, and per-user summary storage. Structural validation detects malformed summaries. A plausible forged summary requires protection at the storage boundary.
 
-Sampling limits how much a burst can teach, and rejected or withdrawn evidence stays out of the baseline. Sustained accepted activity can still train the baseline. A flood can crowd out older recent attempts or exhaust that day's sample slots. Bounded retention also means legitimate patterns can be forgotten, and a long gap can leave so little history that only the cold-start rule fires.
+Sampling limits how much a burst can teach. A single accepted sample can establish that an action or identifier was seen. Sustained accepted activity can still train the baseline. A flood can crowd out older attempts or exhaust that day's sample slots. When attempts are evicted, the library can flag missing evidence, and specific rate or refusal reasons may disappear. Bounded retention also means legitimate patterns can be forgotten, and a long gap can leave so little history that only the cold-start rule fires.
 
 ## Development
 

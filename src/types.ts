@@ -29,13 +29,29 @@ export interface HistoryEntry {
   readonly outcome: Exclude<Outcome, "disputed">;
 }
 
-/** Versioned JSON data owned by the caller. Pass it back without editing its fields. */
-export interface Summary {
-  readonly version: 1;
+interface SummaryHistory {
   readonly through: number;
   readonly baseline: readonly HistoryEntry[];
   readonly recent: readonly HistoryEntry[];
 }
+
+export interface LegacySummary extends SummaryHistory {
+  readonly version: 1;
+}
+
+export type Withdrawal = { readonly at: number } & (
+  | { readonly id: string }
+  | { readonly event: Omit<HistoryEntry, "id" | "outcome"> }
+);
+
+export interface CurrentSummary extends SummaryHistory {
+  readonly version: 2;
+  readonly withdrawals: readonly Withdrawal[];
+  readonly recentTruncatedThrough?: number;
+}
+
+/** Versioned JSON data owned by the caller. Pass it back without editing its fields. */
+export type Summary = LegacySummary | CurrentSummary;
 
 export type WeightedReasonCode =
   | "first_action"

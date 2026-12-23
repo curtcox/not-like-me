@@ -1,4 +1,4 @@
-import type { Assessment, ExtraSignal, Reason, Summary, WeightedReasonCode } from "./types.js";
+import type { Assessment, CurrentSummary, ExtraSignal, Reason, WeightedReasonCode } from "./types.js";
 import { DAY, HOUR, RECENT_DAYS, utcDay } from "./validation.js";
 import type { PreparedEvent } from "./validation.js";
 import type { ResolvedPolicy } from "./policy.js";
@@ -12,7 +12,7 @@ function hourDistance(left: number, right: number): number {
 
 export function score(
   event: PreparedEvent,
-  history: Summary,
+  history: CurrentSummary,
   policy: ResolvedPolicy,
   extraSignals: readonly ExtraSignal[],
 ): Assessment {
@@ -100,9 +100,12 @@ export function score(
   const refusals = recent.filter(entry => entry.outcome === "refused" && event.time - entry.time <= DAY).length;
   if (refusals >= expected.refusalLimit) add("recent_refusals", `${refusals} refusals in the prior 24 hours.`);
 
+  if (history.recentTruncatedThrough !== undefined) {
+    reasons.push({ code: "recent_history_truncated", text: "The recent ledger may be missing attempts from the prior 24 hours.", weight: 0 });
+  }
   for (const { code, text, weight } of extraSignals) reasons.push({ code, text, weight });
   const total = reasons.reduce((sum, reason) => sum + reason.weight, 0);
   if (total >= policy.alarmingThreshold) return { level: "alarming", reasons };
-  if (total >= policy.unusualThreshold) return { level: "unusual", reasons };
+  if (total >= policy.unusualThreshold || history.recentTruncatedThrough !== undefined) return { level: "unusual", reasons };
   return { level: "ordinary", reasons };
 }

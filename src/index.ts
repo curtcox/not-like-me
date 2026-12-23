@@ -1,19 +1,20 @@
-import { currentHistory, learn, requireChronology, withdraw } from "./history.js";
+import { currentHistory, isRepeated, isWithdrawn, learn, requireChronology, withdraw } from "./history.js";
 import { resolvePolicy } from "./policy.js";
 import { score } from "./scoring.js";
-import type { Assessment, Event, ExtraSignal, Policy, ReplayReport, Summary } from "./types.js";
+import type { Assessment, CurrentSummary, Event, ExtraSignal, Policy, ReplayReport, Summary } from "./types.js";
 import { check, prepare, validateSignals, validateSummary } from "./validation.js";
 
 export type {
-  Assessment, Event, Expectations, ExtraSignal, HistoryEntry, Level, Outcome,
-  Policy, Reason, ReplayReport, Summary, WeightedReasonCode,
+  Assessment, CurrentSummary, Event, Expectations, ExtraSignal, HistoryEntry, LegacySummary, Level, Outcome,
+  Policy, Reason, ReplayReport, Summary, WeightedReasonCode, Withdrawal,
 } from "./types.js";
 
 /** Return a new bounded summary. Use undefined before the first event. */
-export function summarize(summary: Summary | undefined, event: Event): Summary {
+export function summarize(summary: Summary | undefined, event: Event): CurrentSummary {
   validateSummary(summary);
   const prepared = prepare(event);
   requireChronology(prepared, summary);
+  if (summary !== undefined && isRepeated(summary, prepared)) return currentHistory(summary, summary.through);
   return learn(currentHistory(summary, prepared.time), prepared);
 }
 
@@ -29,15 +30,16 @@ export function assess(
   requireChronology(prepared, summary);
   const resolved = resolvePolicy(policy);
   validateSignals(extraSignals);
-  return score(prepared, currentHistory(summary, prepared.time), resolved, extraSignals);
+  const candidate = isWithdrawn(summary, prepared) ? { ...prepared, outcome: "disputed" as const } : prepared;
+  return score(candidate, currentHistory(summary, prepared.time), resolved, extraSignals);
 }
 
 /** Withdraw matching retained evidence without advancing the summary's watermark. */
-export function removeDisputed(summary: Summary, event: Event): Summary {
+export function removeDisputed(summary: Summary, event: Event): CurrentSummary {
   validateSummary(summary);
   check(summary !== undefined, "summary");
   const prepared = prepare(event);
-  return withdraw(summary, prepared);
+  return withdraw(currentHistory(summary, summary.through), prepared);
 }
 
 /** Tally historical scrutiny before learning from each event in input order. */
@@ -50,6 +52,7 @@ export function replay(events: readonly Event[], policy: Policy): ReplayReport {
   for (const event of events) {
     const prepared = prepare(event);
     requireChronology(prepared, summary);
+    if (isRepeated(summary, prepared)) continue;
     const history = currentHistory(summary, prepared.time);
     if (prepared.outcome !== "disputed") {
       const result = score(prepared, history, resolved, []);

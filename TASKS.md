@@ -6,3 +6,10 @@
 - [x] Add the README, MIT license, agent guidance, and CI ^docs after:design
 - [x] Verify and push the finished library to main ^delivery after:tests,docs
   Verified locally with the Node suite, a Chrome smoke test, and a Cloudflare workerd smoke test.
+
+## Design review
+
+- [x] Trace baseline admission, recent-ledger eviction, and dispute removal ^review
+- [x] Close replay and recent-ledger poisoning gaps ^hardening after:review
+- [x] Document the bounds and test legacy summaries and dispute replay ^regression after:hardening
+- [x] Verify locally and push the review fixes to main ^review-delivery after:regression
