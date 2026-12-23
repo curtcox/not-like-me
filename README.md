@@ -16,6 +16,7 @@ const earlier: Event = {
   action: "example:report:view",
   target: "report-amber",
   id: "event-violet",
+  attempt: { sequence: 101, generation: 0, id: "event-violet" },
   time: Date.parse("2026-01-05T15:30:00Z"),
   timeZone: "America/New_York",
   deviceId: "device-fern",
@@ -28,6 +29,7 @@ const attempt: Event = {
   ...earlier,
   action: "example:report:delete",
   id: "event-lilac",
+  attempt: { sequence: 102, generation: 0, id: "event-lilac" },
   time: Date.parse("2026-01-06T15:30:00Z"),
 };
 const policy: Policy = {
@@ -50,7 +52,13 @@ try {
 // Add the application's verification for level alongside its existing checks.
 ```
 
-Assess before recording the attempt. The candidate's accepted or refused outcome has no effect on its score. Once the actual outcome is known, use `summarize(summary, { ...attempt, outcome })` and persist the returned summary. Keep one summary per user and serialize updates for that user. A fresh user starts with `undefined`. Pass attempts in ascending timestamp order and use input order for equal timestamps. Dispute markers may refer back to an earlier timestamp.
+Assess before recording the attempt. The candidate's accepted or refused outcome has no effect on its score. Once the actual outcome is known, use `summarize(summary, { ...attempt, outcome })` and persist the returned summary. Keep one summary per user and serialize updates for that user. A fresh user starts with `undefined`. Pass new attempts in increasing receipt sequence and chronological timestamp order. Dispute markers may refer back to an earlier attempt.
+
+### Attempt receipts
+
+At actual origination, record an `attempt` receipt in the application's trusted attempt log. It contains a positive, strictly increasing per-user `sequence`, the original `generation`, and the original stable `id` if one was assigned. Keep the sequence increasing across rotations. Allocate the receipt only when creating a new operation record and reuse that record on retries and disputes. In particular, issuing a new `eventIdentity` must leave the original receipt intact.
+
+The library compares the event identity with the receipt and remembers the highest consumed sequence in `summary.attemptThrough`. An identity mismatch yields `unverified_attempt`. A sequence at or below the watermark cannot teach the baseline, even after the original row or withdrawal disappears. Out-of-order receipts at or below the watermark are also skipped. A dispute with a receipt can withdraw its original row even if the event identity was reissued. If the application creates both a new identity and a new trusted receipt for a retry, the library has the same inputs it would have for a genuinely new attempt.
 
 ## Public API
 
@@ -60,13 +68,14 @@ Assess before recording the attempt. The candidate's accepted or refused outcome
 | `summarize(summary, event)` | A new, bounded, versioned summary for the caller to store. |
 | `assess(event, summary, policy, extraSignals?)` | `{ level, reasons }`, with level `ordinary`, `unusual`, or `alarming`. A disputed candidate is always `unusual`. |
 | `removeDisputed(summary, event)` | A new summary with matching evidence withdrawn. Supports older disputed events without moving the timestamp watermark. |
+| `advanceAttemptWatermark(summary, sequence)` | Migrates a legacy summary or raises the receipt watermark using a sequence from the application's attempt log. |
 | `withdrawalFilterStatus(summary)` | `{ generation, bitsSet, bitCount, saturated }` for monitoring withdrawal filter occupancy. |
 | `rotateWithdrawalGeneration(summary)` | A new summary that opens the next generation for new attempts and retires previous generations. |
 | `replay(events, policy)` | `{ levels, reasons }` counting each level and reason code. Scores each attempt against its prior history. |
 
-Use `{}` for the default policy. Events require `action`, `time` (integer Unix milliseconds), `timeZone` (IANA name such as `UTC`), and `outcome` (`accepted`, `refused`, or `disputed`). Optional fields include `target`, `deviceId`, `place` (a coarse region label), `eventIdentity`, and up to 32 `tags`. Generation-zero events can still use a legacy `id` or omit the ID. Categorical fields are case-sensitive tokens of 1–128 ASCII letters, digits, or characters from `:_./=+-`. Use opaque or caller-hashed identifiers for private values. Coordinates and free text have no fields in the summary. Tags and raw zone names are discarded.
+Use `{}` for the default policy. Events require `action`, `time` (integer Unix milliseconds), `timeZone` (IANA name such as `UTC`), and `outcome` (`accepted`, `refused`, or `disputed`). Recording and replay also require the original `attempt` receipt. Optional fields include `target`, `deviceId`, `place` (a coarse region label), `eventIdentity`, and up to 32 `tags`. Generation-zero events can still use a legacy `id` or omit the ID. Categorical fields are case-sensitive tokens of 1–128 ASCII letters, digits, or characters from `:_./=+-`. Use opaque or caller-hashed identifiers for private values. Coordinates and free text have no fields in the summary. Tags and raw zone names are discarded.
 
-**Bad input or a corrupt summary throws. Callers must treat an error as `unusual` and add that level's verification.** Store the summary as JSON and pass it back without editing it. Versions 1–3 are still readable and start at generation zero. Writes emit version 4. The library preserves the IDs still present in version 2 withdrawal records and the filter in version 3. If an older summary already forgot a withdrawal, restore it from the application's source history. A full version 1 recent ledger is treated as potentially truncated.
+**Bad input or a corrupt summary throws. Callers must treat an error as `unusual` and add that level's verification.** Store the summary as JSON and pass it back without editing it. Versions 1–4 remain readable. Before mutating a legacy summary, call `advanceAttemptWatermark(summary, sequence)` with the highest sequence already issued for that user at cutover. This creates version 5 and prevents pre-cutover receipts from teaching again. Applications introducing receipts at cutover can start at zero and issue receipts only for genuinely new attempts. The library preserves retained withdrawal records and filters. Restore withdrawals already forgotten by older versions from source history.
 
 Give events unique IDs within each user's history and reuse the same ID for retries. A retry of a retained ID adds no evidence. Withdrawal removes all rows matching the ID. Without an ID, withdrawal removes every retained ID-less row matching the timestamp, action, target, device, place, and derived local hour and weekday. To withdraw an older event, pass the original event to `removeDisputed` or pass it with `outcome: "disputed"` to `summarize`. Either form preserves the existing timestamp watermark for an older event.
 
@@ -80,7 +89,7 @@ Monitor `withdrawalFilterStatus(summary)` and use `rotateWithdrawalGeneration(su
 
 On a newly originated attempt, assign a unique opaque ID and persist `eventIdentity: createEventIdentity(summary.generation, "event-amber")`. Use trusted application data and serialize assignment with rotation. Copy the persisted identity unchanged for retries and disputes. The embedded ID and generation take precedence over the legacy `id`, `generation`, and `originGeneration` fields. The encoding binds the two values and relies on the application to protect the identity from replacement. Generating a new identity for a stale retry makes it appear to be a different event.
 
-A bound identity is required to learn in a positive generation. A positive legacy stamp in either `generation` or `originGeneration` alone yields `unusual` with `unverified_event_generation` and adds no evidence. A dispute carrying only a positive stamp throws. Migrate legacy positive-generation events using their original persisted ID and generation. For an older positive-generation event recorded without an ID, use corrected source history to rebuild the summary when you need to remove its evidence. Stored summaries keep their existing format.
+A bound identity is required to learn in a positive generation. A positive legacy stamp in either `generation` or `originGeneration` alone yields `unusual` with `unverified_event_generation` and adds no evidence. Migrate legacy positive-generation records using their original persisted ID and generation. An older event that was stored before receipts can still be withdrawn with `removeDisputed` if its original identity or ID-less fields match retained legacy evidence.
 
 Use `replay` to tune expectations before enforcement. Include `{ type: "rotate_withdrawal_generation" }` at each recorded rotation, in processing order. Refused attempts are evaluated and recorded as risk evidence. Dispute and rotation markers update the summary without incrementing counts. Replay skips retained-ID copies, suppressed attempts, and retired or unverified retries. Withdrawal affects subsequent assessments, so a later marker leaves earlier tally entries intact. For a replay that excludes affected attempts from the outset, pass the corrected history.
 

@@ -15,7 +15,8 @@ export function score(
   history: CurrentSummary,
   policy: ResolvedPolicy,
   extraSignals: readonly ExtraSignal[],
-  suppression?: "possible_disputed_event" | "retired_event_generation" | "unverified_event_generation",
+  suppression?: "possible_disputed_event" | "retired_event_generation" | "unverified_event_generation"
+    | "unverified_attempt" | "replayed_attempt",
 ): Assessment {
   const reasons: Reason[] = [];
   const baselineDays = new Set(history.baseline.map(entry => utcDay(entry.time))).size;
@@ -30,6 +31,10 @@ export function score(
     reasons.push({ code: "possible_disputed_event", text: "This event may match an earlier withdrawal.", weight: 0 });
   } else if (suppression === "retired_event_generation") {
     reasons.push({ code: "retired_event_generation", text: "This event belongs to a retired generation.", weight: 0 });
+  } else if (suppression === "unverified_attempt") {
+    reasons.push({ code: "unverified_attempt", text: "This event lacks a matching original attempt receipt.", weight: 0 });
+  } else if (suppression === "replayed_attempt") {
+    reasons.push({ code: "replayed_attempt", text: "This attempt sequence has already passed the learning watermark.", weight: 0 });
   }
   if (reasons.length > 0) return { level: "unusual", reasons };
 

@@ -1,6 +1,14 @@
 export type Level = "ordinary" | "unusual" | "alarming";
 export type Outcome = "accepted" | "refused" | "disputed";
 
+/** Trusted, durable origin metadata. Sequences increase per user across generations. */
+export interface AttemptReceipt {
+  readonly sequence: number;
+  readonly generation: number;
+  /** Original stable ID, when one was assigned. */
+  readonly id?: string;
+}
+
 export interface Event {
   readonly action: string;
   readonly target?: string;
@@ -20,6 +28,8 @@ export interface Event {
   readonly originGeneration?: number;
   /** ID and generation encoded together at origination by createEventIdentity. Reuse unchanged. */
   readonly eventIdentity?: string;
+  /** Original receipt from the caller's attempt log. Reuse it for retries and disputes. */
+  readonly attempt?: AttemptReceipt;
 }
 
 export interface HistoryEntry {
@@ -29,6 +39,7 @@ export interface HistoryEntry {
   readonly place?: string;
   readonly id?: string;
   readonly generation?: number;
+  readonly attempt?: AttemptReceipt;
   readonly time: number;
   readonly hour: number;
   /** Local weekday with Sunday at index 0. */
@@ -71,13 +82,20 @@ export interface FilteredSummary extends FilteredWithdrawalHistory {
   readonly version: 3;
 }
 
-export interface CurrentSummary extends FilteredWithdrawalHistory {
+export interface GenerationalSummary extends FilteredWithdrawalHistory {
   readonly version: 4;
   readonly generation: number;
 }
 
+export interface CurrentSummary extends FilteredWithdrawalHistory {
+  readonly version: 5;
+  readonly generation: number;
+  /** Highest receipt consumed, including attempts that contributed no evidence. */
+  readonly attemptThrough: number;
+}
+
 /** Versioned JSON data owned by the caller. Pass it back without editing its fields. */
-export type Summary = LegacySummary | PreviousSummary | FilteredSummary | CurrentSummary;
+export type Summary = LegacySummary | PreviousSummary | FilteredSummary | GenerationalSummary | CurrentSummary;
 
 export interface WithdrawalFilterStatus {
   readonly generation: number;

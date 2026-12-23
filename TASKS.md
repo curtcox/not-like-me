@@ -38,3 +38,9 @@
 - [x] Reproduce learning after an origin-generation overwrite ^identity-review
 - [x] Require a bound identity for learning after rotation and scope disputes by that identity ^identity-fix after:identity-review
 - [x] Verify regressions and push to main ^identity-delivery after:identity-fix
+
+## Reissued event identities
+
+- [x] Trace the reissued-identity bypass ^receipt-review
+- [x] Gate learning on the original attempt receipt ^receipt-fix after:receipt-review
+- [x] Verify regressions and push to main ^receipt-delivery after:receipt-fix

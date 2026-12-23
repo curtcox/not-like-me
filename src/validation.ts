@@ -1,4 +1,4 @@
-import type { Event, ExtraSignal, HistoryEntry, Summary, Withdrawal } from "./types.js";
+import type { AttemptReceipt, Event, ExtraSignal, HistoryEntry, Summary, Withdrawal } from "./types.js";
 import { mayContainId, WITHDRAWN_ID_WORDS } from "./withdrawn-ids.js";
 
 export const HOUR = 3_600_000;
@@ -13,9 +13,9 @@ const MAX_TIME = 8_640_000_000_000_000;
 const EVENT_IDENTITY_PREFIX = "v1:";
 const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const identityFields = ["action", "id", "target", "deviceId", "place"] as const;
-const entryFields = [...identityFields, "time", "hour", "weekday", "generation"];
+const entryFields = [...identityFields, "time", "hour", "weekday", "generation", "attempt"];
 const withdrawalEventFields = entryFields.filter(field => field !== "id");
-const eventFields = [...identityFields, "time", "timeZone", "outcome", "tags", "generation", "originGeneration", "eventIdentity"];
+const eventFields = [...identityFields, "time", "timeZone", "outcome", "tags", "generation", "originGeneration", "eventIdentity", "attempt"];
 
 export type PreparedEvent = HistoryEntry | (Omit<HistoryEntry, "outcome"> & {
   readonly outcome: "disputed";
@@ -67,6 +67,14 @@ function parseEventIdentity(value: unknown): { generation: number; id: string } 
   return { generation, id };
 }
 
+function validateAttempt(value: unknown, latest = Number.MAX_SAFE_INTEGER): asserts value is AttemptReceipt {
+  record(value, "attempt receipt");
+  fields(value, ["sequence", "generation", "id"], "attempt receipt fields");
+  integer(value.sequence, 1, latest, "attempt sequence");
+  integer(value.generation, 0, Number.MAX_SAFE_INTEGER, "attempt generation");
+  if (value.id !== undefined) token(value.id, "attempt receipt ID");
+}
+
 export function numberIn(value: unknown, min: number, max: number, field: string): asserts value is number {
   check(typeof value === "number" && Number.isFinite(value) && value >= min && value <= max, field);
 }
@@ -86,6 +94,7 @@ export function prepare(event: Event): PreparedInput {
   if (event.generation !== undefined) integer(event.generation, 0, Number.MAX_SAFE_INTEGER, "event generation");
   if (event.originGeneration !== undefined) integer(event.originGeneration, 0, Number.MAX_SAFE_INTEGER, "origin generation");
   const bound = event.eventIdentity === undefined ? undefined : parseEventIdentity(event.eventIdentity);
+  if (event.attempt !== undefined) validateAttempt(event.attempt);
   check(event.outcome === "accepted" || event.outcome === "refused" || event.outcome === "disputed", "outcome");
   if (event.tags !== undefined) {
     check(Array.isArray(event.tags) && event.tags.length <= 32, "tags");
@@ -117,24 +126,30 @@ export function prepare(event: Event): PreparedInput {
     ...(event.deviceId === undefined ? {} : { deviceId: event.deviceId }),
     ...(event.place === undefined ? {} : { place: event.place }),
     ...(id === undefined ? {} : { id }),
+    ...(event.attempt === undefined ? {} : { attempt: { ...event.attempt } }),
   };
   const stamp = Math.max(event.generation ?? 0, event.originGeneration ?? 0);
   if (bound === undefined && stamp > 0) return { event: prepared, unverifiedGeneration: stamp };
   return { event: prepared };
 }
 
-function validateEntryData(value: Record<string, unknown>, generation: number): void {
+function validateEntryData(value: Record<string, unknown>, generation: number, attemptThrough: number): void {
   identity(value);
   integer(value.time, -MAX_TIME, MAX_TIME, "summary entry time");
   integer(value.hour, 0, 23, "summary entry hour");
   integer(value.weekday, 0, 6, "summary entry weekday");
   if (value.generation !== undefined) integer(value.generation, 0, generation, "summary entry generation");
+  if (value.attempt !== undefined) {
+    validateAttempt(value.attempt, attemptThrough);
+    check(value.attempt.generation === (value.generation ?? 0) && value.attempt.id === value.id,
+      "summary entry attempt identity");
+  }
 }
 
-function validateEntry(value: unknown, generation: number): asserts value is HistoryEntry {
+function validateEntry(value: unknown, generation: number, attemptThrough: number): asserts value is HistoryEntry {
   record(value, "summary entry");
   fields(value, [...entryFields, "outcome"], "summary entry fields");
-  validateEntryData(value, generation);
+  validateEntryData(value, generation, attemptThrough);
   check(value.outcome === "accepted" || value.outcome === "refused", "summary entry outcome");
 }
 
@@ -145,12 +160,13 @@ export function utcDay(time: number): number {
 export function matchesWithdrawal(withdrawal: Withdrawal, event: PreparedEvent): boolean {
   if ("id" in withdrawal) return event.id === withdrawal.id;
   const original = withdrawal.event;
+  if (original.attempt !== undefined) return event.attempt?.sequence === original.attempt.sequence;
   return event.id === undefined && event.time === original.time && event.action === original.action
     && event.target === original.target && event.deviceId === original.deviceId && event.place === original.place
     && event.hour === original.hour && event.weekday === original.weekday;
 }
 
-function validateWithdrawals(summary: Exclude<Summary, { version: 1 }>, generation: number): void {
+function validateWithdrawals(summary: Exclude<Summary, { version: 1 }>, generation: number, attemptThrough: number): void {
   check(Array.isArray(summary.withdrawals) && summary.withdrawals.length <= WITHDRAWAL_LIMIT, "withdrawal count");
   const ids = new Set<string>();
   const anonymous: Withdrawal[] = [];
@@ -172,7 +188,7 @@ function validateWithdrawals(summary: Exclude<Summary, { version: 1 }>, generati
       fields(withdrawal, ["at", "event"], "withdrawal fields");
       record(withdrawal.event, "withdrawal event");
       fields(withdrawal.event, withdrawalEventFields, "withdrawal event fields");
-      validateEntryData(withdrawal.event, generation);
+      validateEntryData(withdrawal.event, generation, attemptThrough);
       check((withdrawal.event.generation ?? 0) === generation, "withdrawal event generation");
       check(withdrawal.at === summary.through && withdrawal.event.time === withdrawal.at, "withdrawal event time");
       anonymous.push(withdrawal);
@@ -189,24 +205,33 @@ function validateWithdrawals(summary: Exclude<Summary, { version: 1 }>, generati
 export function validateSummary(summary: Summary | undefined): void {
   if (summary === undefined) return;
   record(summary as unknown, "summary");
-  check(summary.version === 1 || summary.version === 2 || summary.version === 3 || summary.version === 4, "summary version");
+  check(summary.version === 1 || summary.version === 2 || summary.version === 3 || summary.version === 4 || summary.version === 5,
+    "summary version");
   const commonFields = ["version", "through", "baseline", "recent"];
   if (summary.version !== 1) commonFields.push("withdrawals", "recentTruncatedThrough");
-  if (summary.version === 3 || summary.version === 4) commonFields.push("withdrawnIds", "anonymousWithdrawalOverflow");
-  if (summary.version === 4) commonFields.push("generation");
+  if (summary.version >= 3) commonFields.push("withdrawnIds", "anonymousWithdrawalOverflow");
+  if (summary.version >= 4) commonFields.push("generation");
+  if (summary.version === 5) commonFields.push("attemptThrough");
   fields(summary, commonFields, "summary fields");
-  const generation = summary.version === 4 ? summary.generation : 0;
+  const generation = summary.version === 4 || summary.version === 5 ? summary.generation : 0;
+  const attemptThrough = summary.version === 5 ? summary.attemptThrough : 0;
   integer(generation, 0, Number.MAX_SAFE_INTEGER, "summary generation");
+  integer(attemptThrough, 0, Number.MAX_SAFE_INTEGER, "attempt watermark");
   integer(summary.through, -MAX_TIME, MAX_TIME, "summary watermark");
   check(Array.isArray(summary.baseline) && summary.baseline.length <= BASELINE_DAYS * DAILY_SAMPLES, "baseline size");
   check(Array.isArray(summary.recent) && summary.recent.length <= RECENT_LIMIT, "recent size");
 
   let priorTime = -Infinity;
+  let priorAttempt = 0;
   let priorDay = -Infinity;
   let samplesToday = 0;
   const lastByAction = new Map<string, number>();
   for (const entry of summary.baseline) {
-    validateEntry(entry, generation);
+    validateEntry(entry, generation, attemptThrough);
+    if (entry.attempt !== undefined) {
+      check(entry.attempt.sequence > priorAttempt, "baseline attempt order");
+      priorAttempt = entry.attempt.sequence;
+    }
     const day = utcDay(entry.time);
     check(entry.outcome === "accepted" && entry.time >= priorTime && entry.time <= summary.through
       && utcDay(summary.through) - day < BASELINE_DAYS, "baseline entry");
@@ -219,13 +244,18 @@ export function validateSummary(summary: Summary | undefined): void {
   }
 
   priorTime = -Infinity;
+  priorAttempt = 0;
   for (const entry of summary.recent) {
-    validateEntry(entry, generation);
+    validateEntry(entry, generation, attemptThrough);
+    if (entry.attempt !== undefined) {
+      check(entry.attempt.sequence > priorAttempt, "recent attempt order");
+      priorAttempt = entry.attempt.sequence;
+    }
     check(entry.time >= priorTime && entry.time <= summary.through
       && summary.through - entry.time <= RECENT_DAYS * DAY, "recent entry");
     priorTime = entry.time;
   }
-  if (summary.version === 3 || summary.version === 4) {
+  if (summary.version === 3 || summary.version === 4 || summary.version === 5) {
     check(summary.anonymousWithdrawalOverflow === undefined || summary.anonymousWithdrawalOverflow === true,
       "anonymous withdrawal overflow");
     if (summary.withdrawnIds !== undefined) {
@@ -238,7 +268,7 @@ export function validateSummary(summary: Summary | undefined): void {
       integer(summary.recentTruncatedThrough, Math.max(-MAX_TIME, summary.through - DAY),
         summary.recent[0]?.time ?? summary.through, "recent truncation time");
     }
-    validateWithdrawals(summary, generation);
+    validateWithdrawals(summary, generation, attemptThrough);
   }
 }
 
