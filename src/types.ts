@@ -47,6 +47,11 @@ export interface HistoryEntry {
   readonly outcome: Exclude<Outcome, "disputed">;
 }
 
+export interface RecentEntry extends HistoryEntry {
+  /** Independently confirmed as eligible evidence for later assessments. */
+  readonly baselineConfirmed?: true;
+}
+
 interface SummaryHistory {
   readonly through: number;
   readonly baseline: readonly HistoryEntry[];
@@ -87,15 +92,23 @@ export interface GenerationalSummary extends FilteredWithdrawalHistory {
   readonly generation: number;
 }
 
-export interface CurrentSummary extends FilteredWithdrawalHistory {
-  readonly version: 5;
+interface SequencedWithdrawalHistory extends FilteredWithdrawalHistory {
   readonly generation: number;
   /** Highest receipt consumed, including attempts that contributed no evidence. */
   readonly attemptThrough: number;
 }
 
+export interface SequencedSummary extends SequencedWithdrawalHistory {
+  readonly version: 5;
+}
+
+export interface CurrentSummary extends SequencedWithdrawalHistory {
+  readonly version: 6;
+  readonly recent: readonly RecentEntry[];
+}
+
 /** Versioned JSON data owned by the caller. Pass it back without editing its fields. */
-export type Summary = LegacySummary | PreviousSummary | FilteredSummary | GenerationalSummary | CurrentSummary;
+export type Summary = LegacySummary | PreviousSummary | FilteredSummary | GenerationalSummary | SequencedSummary | CurrentSummary;
 
 export interface WithdrawalFilterStatus {
   readonly generation: number;
@@ -104,7 +117,9 @@ export interface WithdrawalFilterStatus {
   readonly saturated: boolean;
 }
 
-export type ReplayEntry = Event | { readonly type: "rotate_withdrawal_generation" };
+export type ReplayEntry = Event
+  | { readonly type: "rotate_withdrawal_generation" }
+  | { readonly type: "confirm_baseline"; readonly attempt: AttemptReceipt };
 
 export type WeightedReasonCode =
   | "first_action"

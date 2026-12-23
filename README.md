@@ -9,10 +9,10 @@ The TypeScript library ships as ES modules for Node, Cloudflare Workers, and mod
 Clone the repository, run `npm ci` and `npm run build`, then depend on the checkout with a local file dependency or import the compiled modules. Browser code without a bundler can import `dist/index.js` over HTTP alongside the other emitted modules. The package is private to prevent accidental npm publication.
 
 ```ts
-import { assess, summarize } from "not-like-me";
+import { assess, confirmBaseline, summarize } from "not-like-me";
 import type { Event, Level, Policy } from "not-like-me";
 
-const earlier: Event = {
+const earlier = {
   action: "example:report:view",
   target: "report-amber",
   id: "event-violet",
@@ -22,8 +22,10 @@ const earlier: Event = {
   deviceId: "device-fern",
   place: "region-indigo",
   outcome: "accepted",
-};
-const summary = summarize(undefined, earlier);
+} satisfies Event;
+const observed = summarize(undefined, earlier);
+// The authoritative operation log independently confirmed this original attempt.
+const summary = confirmBaseline(observed, earlier.attempt);
 
 const attempt: Event = {
   ...earlier,
@@ -52,20 +54,27 @@ try {
 // Add the application's verification for level alongside its existing checks.
 ```
 
-Assess before recording the attempt. The candidate's accepted or refused outcome has no effect on its score. Once the actual outcome is known, use `summarize(summary, { ...attempt, outcome })` and persist the returned summary. Keep one summary per user and serialize updates for that user. A fresh user starts with `undefined`. Pass new attempts in increasing receipt sequence and chronological timestamp order. Dispute markers may refer back to an earlier attempt.
+Assess before recording the attempt. The candidate's accepted or refused outcome has no effect on its score. Once the actual outcome is known, use `summarize(summary, { ...attempt, outcome })` and persist the returned summary. Intake contributes to recent risk signals. Baseline learning requires a separate call to `confirmBaseline`. Keep one summary per user and serialize updates for that user. A fresh user starts with `undefined`. Pass new attempts in increasing receipt sequence and chronological timestamp order. Dispute markers may refer back to an earlier attempt.
 
 ### Attempt receipts
 
 At actual origination, record an `attempt` receipt in the application's trusted attempt log. It contains a positive, strictly increasing per-user `sequence`, the original `generation`, and the original stable `id` if one was assigned. Keep the sequence increasing across rotations. Allocate the receipt only when creating a new operation record and reuse that record on retries and disputes. In particular, issuing a new `eventIdentity` must leave the original receipt intact.
 
-The library compares the event identity with the receipt and remembers the highest consumed sequence in `summary.attemptThrough`. An identity mismatch yields `unverified_attempt`. A sequence at or below the watermark cannot teach the baseline, even after the original row or withdrawal disappears. Out-of-order receipts at or below the watermark are also skipped. A dispute with a receipt can withdraw its original row even if the event identity was reissued. If the application creates both a new identity and a new trusted receipt for a retry, the library has the same inputs it would have for a genuinely new attempt.
+The library compares the event identity with the receipt and remembers the highest consumed sequence in `summary.attemptThrough`. An identity mismatch yields `unverified_attempt`. A receipt at or below the watermark adds no new attempt evidence, even after the original row or withdrawal disappears. A dispute with a receipt can withdraw its original row even if the event identity was reissued.
+
+### Confirming baseline evidence
+
+Call `confirmBaseline(summary, attemptReceipt)` only when an authoritative operation record independently verifies the original accepted attempt. For example, a deduplicated completion log can confirm the original receipt after a successful operation. Keep this check separate from the request path that issues event identities and receipts. A retry that gets both values reissued can enter the recent risk ledger, but intake alone cannot teach the baseline or clear a long-gap signal. If the independent source also confirms a duplicate as a genuinely new operation, the library has no evidence that distinguishes it from one.
+
+Confirmation is idempotent. It applies only to a matching accepted receipt still present in the current generation's recent ledger. Confirm promptly while it is retained. Refused, withdrawn, evicted, and retired attempts cannot be confirmed. Confirmations use the original observation time and preserve the daily and rolling sample limits.
 
 ## Public API
 
 | Function | Result |
 | --- | --- |
 | `createEventIdentity(generation, id)` | Encodes a generation and stable ID. Create once when the event originates and persist the result. |
-| `summarize(summary, event)` | A new, bounded, versioned summary for the caller to store. |
+| `summarize(summary, event)` | A new, bounded summary with the recent attempt recorded or disputed evidence withdrawn. |
+| `confirmBaseline(summary, attemptReceipt)` | Records independent confirmation of a retained accepted attempt and admits it to the baseline if the sampling rules allow. |
 | `assess(event, summary, policy, extraSignals?)` | `{ level, reasons }`, with level `ordinary`, `unusual`, or `alarming`. A disputed candidate is always `unusual`. |
 | `removeDisputed(summary, event)` | A new summary with matching evidence withdrawn. Supports older disputed events without moving the timestamp watermark. |
 | `advanceAttemptWatermark(summary, sequence)` | Migrates a legacy summary or raises the receipt watermark using a sequence from the application's attempt log. |
@@ -75,7 +84,7 @@ The library compares the event identity with the receipt and remembers the highe
 
 Use `{}` for the default policy. Events require `action`, `time` (integer Unix milliseconds), `timeZone` (IANA name such as `UTC`), and `outcome` (`accepted`, `refused`, or `disputed`). Recording and replay also require the original `attempt` receipt. Optional fields include `target`, `deviceId`, `place` (a coarse region label), `eventIdentity`, and up to 32 `tags`. Generation-zero events can still use a legacy `id` or omit the ID. Categorical fields are case-sensitive tokens of 1–128 ASCII letters, digits, or characters from `:_./=+-`. Use opaque or caller-hashed identifiers for private values. Coordinates and free text have no fields in the summary. Tags and raw zone names are discarded.
 
-**Bad input or a corrupt summary throws. Callers must treat an error as `unusual` and add that level's verification.** Store the summary as JSON and pass it back without editing it. Versions 1–4 remain readable. Before mutating a legacy summary, call `advanceAttemptWatermark(summary, sequence)` with the highest sequence already issued for that user at cutover. This creates version 5 and prevents pre-cutover receipts from teaching again. Applications introducing receipts at cutover can start at zero and issue receipts only for genuinely new attempts. The library preserves retained withdrawal records and filters. Restore withdrawals already forgotten by older versions from source history.
+**Bad input or a corrupt summary throws. Callers must treat an error as `unusual` and add that level's verification.** Store the summary as JSON and pass it back without editing it. Versions 1–5 remain readable. Writes emit version 6 and preserve the existing baseline and withdrawal state. Before mutating a version 1–4 summary, call `advanceAttemptWatermark(summary, sequence)` with the highest sequence already issued for that user at cutover. Applications introducing receipts at cutover can start at zero and issue receipts only for genuinely new attempts. Older baseline evidence carries forward as recorded. Rebuild with independent confirmations if that evidence needs to be reverified.
 
 Give events unique IDs within each user's history and reuse the same ID for retries. A retry of a retained ID adds no evidence. Withdrawal removes all rows matching the ID. Without an ID, withdrawal removes every retained ID-less row matching the timestamp, action, target, device, place, and derived local hour and weekday. To withdraw an older event, pass the original event to `removeDisputed` or pass it with `outcome: "disputed"` to `summarize`. Either form preserves the existing timestamp watermark for an older event.
 
@@ -91,7 +100,7 @@ On a newly originated attempt, assign a unique opaque ID and persist `eventIdent
 
 A bound identity is required to learn in a positive generation. A positive legacy stamp in either `generation` or `originGeneration` alone yields `unusual` with `unverified_event_generation` and adds no evidence. Migrate legacy positive-generation records using their original persisted ID and generation. An older event that was stored before receipts can still be withdrawn with `removeDisputed` if its original identity or ID-less fields match retained legacy evidence.
 
-Use `replay` to tune expectations before enforcement. Include `{ type: "rotate_withdrawal_generation" }` at each recorded rotation, in processing order. Refused attempts are evaluated and recorded as risk evidence. Dispute and rotation markers update the summary without incrementing counts. Replay skips retained-ID copies, suppressed attempts, and retired or unverified retries. Withdrawal affects subsequent assessments, so a later marker leaves earlier tally entries intact. For a replay that excludes affected attempts from the outset, pass the corrected history.
+Use `replay` to tune expectations before enforcement. Include `{ type: "rotate_withdrawal_generation" }` at each recorded rotation and `{ type: "confirm_baseline", attempt: originalReceipt }` when an independent confirmation arrives. Pass both in processing order. Refused attempts are evaluated and recorded as risk evidence. Confirmation, dispute, and rotation markers update the summary without incrementing counts. Replay skips retained-ID copies, suppressed attempts, and retired or unverified retries. Withdrawal affects subsequent assessments, so a later marker leaves earlier tally entries intact. For a replay that excludes affected attempts from the outset, pass the corrected history.
 
 ## Scoring and policy
 

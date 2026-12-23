@@ -44,3 +44,9 @@
 - [x] Trace the reissued-identity bypass ^receipt-review
 - [x] Gate learning on the original attempt receipt ^receipt-fix after:receipt-review
 - [x] Verify regressions and push to main ^receipt-delivery after:receipt-fix
+
+## Independent baseline confirmation
+
+- [x] Reproduce learning from a retry with both values reissued ^confirmation-review
+- [x] Separate attempt intake from baseline confirmation ^confirmation-fix after:confirmation-review
+- [x] Verify the regressions and push to main ^confirmation-delivery after:confirmation-fix

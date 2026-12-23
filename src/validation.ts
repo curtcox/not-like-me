@@ -67,7 +67,7 @@ function parseEventIdentity(value: unknown): { generation: number; id: string } 
   return { generation, id };
 }
 
-function validateAttempt(value: unknown, latest = Number.MAX_SAFE_INTEGER): asserts value is AttemptReceipt {
+export function validateAttempt(value: unknown, latest = Number.MAX_SAFE_INTEGER): asserts value is AttemptReceipt {
   record(value, "attempt receipt");
   fields(value, ["sequence", "generation", "id"], "attempt receipt fields");
   integer(value.sequence, 1, latest, "attempt sequence");
@@ -146,11 +146,14 @@ function validateEntryData(value: Record<string, unknown>, generation: number, a
   }
 }
 
-function validateEntry(value: unknown, generation: number, attemptThrough: number): asserts value is HistoryEntry {
+function validateEntry(value: unknown, generation: number, attemptThrough: number, recent = false): asserts value is HistoryEntry {
   record(value, "summary entry");
-  fields(value, [...entryFields, "outcome"], "summary entry fields");
+  fields(value, recent ? [...entryFields, "outcome", "baselineConfirmed"] : [...entryFields, "outcome"], "summary entry fields");
   validateEntryData(value, generation, attemptThrough);
   check(value.outcome === "accepted" || value.outcome === "refused", "summary entry outcome");
+  if (value.baselineConfirmed !== undefined) {
+    check(value.baselineConfirmed === true && value.outcome === "accepted" && value.attempt !== undefined, "baseline confirmation flag");
+  }
 }
 
 export function utcDay(time: number): number {
@@ -205,16 +208,15 @@ function validateWithdrawals(summary: Exclude<Summary, { version: 1 }>, generati
 export function validateSummary(summary: Summary | undefined): void {
   if (summary === undefined) return;
   record(summary as unknown, "summary");
-  check(summary.version === 1 || summary.version === 2 || summary.version === 3 || summary.version === 4 || summary.version === 5,
-    "summary version");
+  check([1, 2, 3, 4, 5, 6].includes(summary.version), "summary version");
   const commonFields = ["version", "through", "baseline", "recent"];
   if (summary.version !== 1) commonFields.push("withdrawals", "recentTruncatedThrough");
   if (summary.version >= 3) commonFields.push("withdrawnIds", "anonymousWithdrawalOverflow");
   if (summary.version >= 4) commonFields.push("generation");
-  if (summary.version === 5) commonFields.push("attemptThrough");
+  if (summary.version >= 5) commonFields.push("attemptThrough");
   fields(summary, commonFields, "summary fields");
-  const generation = summary.version === 4 || summary.version === 5 ? summary.generation : 0;
-  const attemptThrough = summary.version === 5 ? summary.attemptThrough : 0;
+  const generation = "generation" in summary ? summary.generation : 0;
+  const attemptThrough = "attemptThrough" in summary ? summary.attemptThrough : 0;
   integer(generation, 0, Number.MAX_SAFE_INTEGER, "summary generation");
   integer(attemptThrough, 0, Number.MAX_SAFE_INTEGER, "attempt watermark");
   integer(summary.through, -MAX_TIME, MAX_TIME, "summary watermark");
@@ -246,7 +248,7 @@ export function validateSummary(summary: Summary | undefined): void {
   priorTime = -Infinity;
   priorAttempt = 0;
   for (const entry of summary.recent) {
-    validateEntry(entry, generation, attemptThrough);
+    validateEntry(entry, generation, attemptThrough, summary.version === 6);
     if (entry.attempt !== undefined) {
       check(entry.attempt.sequence > priorAttempt, "recent attempt order");
       priorAttempt = entry.attempt.sequence;
@@ -255,7 +257,7 @@ export function validateSummary(summary: Summary | undefined): void {
       && summary.through - entry.time <= RECENT_DAYS * DAY, "recent entry");
     priorTime = entry.time;
   }
-  if (summary.version === 3 || summary.version === 4 || summary.version === 5) {
+  if (summary.version !== 1 && summary.version !== 2) {
     check(summary.anonymousWithdrawalOverflow === undefined || summary.anonymousWithdrawalOverflow === true,
       "anonymous withdrawal overflow");
     if (summary.withdrawnIds !== undefined) {

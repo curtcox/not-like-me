@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  advanceAttemptWatermark, assess, createEventIdentity, removeDisputed, replay, rotateWithdrawalGeneration, summarize,
-  withdrawalFilterStatus,
+  advanceAttemptWatermark, assess, confirmBaseline, createEventIdentity, removeDisputed, replay as replayRaw,
+  rotateWithdrawalGeneration, summarize as recordAttempt, withdrawalFilterStatus,
 } from "not-like-me";
 
 const MINUTE = 60_000;
@@ -31,6 +31,17 @@ function event(time, overrides = {}) {
   };
 }
 
+// Fixtures with trusted accepted outcomes model both intake and the independent operation log.
+function summarize(summary, event) {
+  const recorded = recordAttempt(summary, event);
+  return event.outcome === "accepted" && event.attempt ? confirmBaseline(recorded, event.attempt) : recorded;
+}
+
+function replay(events, policy) {
+  return replayRaw(events.flatMap(event => event?.outcome === "accepted" && event.attempt
+    ? [event, { type: "confirm_baseline", attempt: event.attempt }] : [event]), policy);
+}
+
 function learn(events, initial) {
   return events.reduce(summarize, initial);
 }
@@ -44,7 +55,7 @@ function codes(result) {
 }
 
 function legacyEntries(entries) {
-  return entries.map(({ attempt: _attempt, ...entry }) => entry);
+  return entries.map(({ attempt: _attempt, baselineConfirmed: _confirmed, ...entry }) => entry);
 }
 
 test("cold history is unusual even with refusals or a high external score", () => {
@@ -234,7 +245,7 @@ test("invalid events, policies, signals, chronology, and corrupt summaries throw
     assert.throws(() => assess(candidate, summary, {}, [{ code: "extra:test", text: "Test signal.", weight }]));
   }
   for (const bad of [
-    null, { ...summary, version: 6 }, { ...summary, through: NaN }, { ...summary, recent: Array(129).fill(summary.recent[0]) },
+    null, { ...summary, version: 7 }, { ...summary, through: NaN }, { ...summary, recent: Array(129).fill(summary.recent[0]) },
     { ...summary, baseline: [{ ...summary.baseline[0], outcome: "refused" }] },
     { ...summary, baseline: [summary.baseline[0], summary.baseline[0]] },
     { ...summary, recent: [{ ...summary.recent[0], hour: 24 }] },
@@ -373,7 +384,7 @@ test("version 1 summaries remain usable and a full legacy ledger is treated cons
   const candidate = event(START + 7 * DAY);
   assert.deepEqual(assess(candidate, legacy, {}), assess(candidate, current, {}));
   const migrated = summarize(advanceAttemptWatermark(legacy, current.attemptThrough), candidate);
-  assert.equal(migrated.version, 5);
+  assert.equal(migrated.version, 6);
   assert.deepEqual(migrated.withdrawals, []);
   const recentEntry = summarize(undefined, event(candidate.time, {
     action: "example:report:refresh",
@@ -450,7 +461,7 @@ test("migration remembers a version 2 withdrawal even when its exact record expi
   };
   const later = event(time + 60 * DAY);
   const migrated = summarize(advanceAttemptWatermark(legacy, original.attempt.sequence), later);
-  assert.equal(migrated.version, 5);
+  assert.equal(migrated.version, 6);
   assert.deepEqual(migrated.withdrawals, []);
   assert.equal(migrated.withdrawnIds.length, 512);
   assert.deepEqual(summarize(migrated, { ...original, time: later.time }), migrated);
@@ -745,4 +756,76 @@ test("a receipt remains bound to its first ID even before the attempt has been o
   assert.equal(recorded.baseline.at(-1).id, "event-poplar");
   assert.throws(() => removeDisputed(recorded, { ...reissued, attempt: { ...original.attempt, id: "event-basswood" } }),
     /dispute attempt receipt/);
+});
+
+test("intake cannot teach from a retry with a newly issued identity and receipt", () => {
+  const time = START + 7 * DAY;
+  const original = event(time, { action: DELETE, eventIdentity: createEventIdentity(0, "event-spruce") });
+  const withdrawn = summarize(regularHistory(), { ...original, outcome: "disputed" });
+  const rotated = rotateWithdrawalGeneration(withdrawn);
+  const retry = event(time + DAY, { action: DELETE, eventIdentity: createEventIdentity(1, "event-spruce-copy") });
+  const observed = recordAttempt(rotated, retry);
+  assert.deepEqual(observed.baseline, rotated.baseline);
+  assert.equal(observed.recent.at(-1).id, "event-spruce-copy");
+  assert.throws(() => recordAttempt(rotated, { ...retry, baselineConfirmed: true }), /event fields/);
+});
+
+test("confirmation admits only matching retained accepted attempts and is idempotent", () => {
+  const original = event(START, { id: "event-birch-confirmed" });
+  const refused = event(START + DAY, { outcome: "refused", id: "event-hawthorn-refused" });
+  const observed = recordAttempt(recordAttempt(undefined, original), refused);
+  assert.equal(observed.baseline.length, 0);
+  assert.deepEqual(confirmBaseline(observed, refused.attempt), observed);
+  assert.deepEqual(confirmBaseline(observed, { ...original.attempt, id: "other-event" }), observed);
+
+  const confirmed = confirmBaseline(observed, original.attempt);
+  assert.equal(confirmed.baseline[0].id, original.id);
+  assert.equal(confirmed.recent[0].baselineConfirmed, true);
+  const serialized = JSON.parse(JSON.stringify(confirmed));
+  assert.deepEqual(confirmBaseline(serialized, original.attempt), serialized);
+  const pool = removeDisputed(confirmed, original);
+  assert.deepEqual(pool.baseline, []);
+  assert.deepEqual(confirmBaseline(pool, original.attempt), pool);
+  const rotated = rotateWithdrawalGeneration(observed);
+  assert.deepEqual(confirmBaseline(rotated, original.attempt), rotated);
+  assert.throws(() => confirmBaseline({ ...observed, recent: [{ ...observed.recent[1], baselineConfirmed: true }] },
+    original.attempt), /baseline confirmation flag/);
+});
+
+test("late confirmations keep chronological baseline order and respect spacing on both sides", () => {
+  const first = event(START);
+  const middle = event(START + DAY + HOUR);
+  const last = event(START + 2 * DAY);
+  const observed = [first, middle, last].reduce(recordAttempt, undefined);
+  const confirmed = [last, middle, first].reduce((summary, item) => confirmBaseline(summary, item.attempt), observed);
+  assert.deepEqual(confirmed.baseline.map(entry => entry.time), [first.time, last.time]);
+  assert.deepEqual(confirmed.recent.map(entry => entry.baselineConfirmed), [true, true, true]);
+  const candidate = event(START + 3 * DAY);
+  assert.doesNotThrow(() => assess(candidate, confirmed, { minHistoryDays: 1 }));
+});
+
+test("a purported acceptance from intake alone cannot clear the long-gap signal", () => {
+  const prior = regularHistory();
+  const unconfirmed = event(START + 39 * DAY);
+  const candidate = event(START + 40 * DAY);
+  const observed = recordAttempt(prior, unconfirmed);
+  assert.ok(codes(assess(candidate, observed, {})).includes("long_gap"));
+  assert.ok(!codes(assess(candidate, confirmBaseline(observed, unconfirmed.attempt), {})).includes("long_gap"));
+});
+
+test("replay keeps intake cold until the authoritative confirmation appears", () => {
+  const first = event(START);
+  const second = event(START + DAY);
+  const third = event(START + 2 * DAY);
+  const policy = { minHistoryDays: 1 };
+  assert.deepEqual(replayRaw([first, second, third], policy), {
+    levels: { ordinary: 0, unusual: 3, alarming: 0 },
+    reasons: { not_enough_history: 3 },
+  });
+  assert.deepEqual(replayRaw([first, second, { type: "confirm_baseline", attempt: first.attempt }, third], policy), {
+    levels: { ordinary: 1, unusual: 2, alarming: 0 },
+    reasons: { not_enough_history: 2 },
+  });
+  assert.throws(() => replayRaw([first, { type: "confirm_baseline", attempt: first.attempt, confirmed: true }], policy),
+    /replay confirmation fields/);
 });

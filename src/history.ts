@@ -1,4 +1,4 @@
-import type { CurrentSummary, HistoryEntry, Summary, Withdrawal } from "./types.js";
+import type { AttemptReceipt, CurrentSummary, HistoryEntry, RecentEntry, Summary, Withdrawal } from "./types.js";
 import {
   BASELINE_DAYS, check, DAILY_SAMPLES, DAY, matchesWithdrawal, RECENT_DAYS, RECENT_LIMIT,
   utcDay, WITHDRAWAL_LIMIT,
@@ -11,7 +11,11 @@ export function requireChronology(event: PreparedEvent, summary: Summary | undef
 }
 
 export function activeGeneration(summary: Summary | undefined): number {
-  return summary?.version === 4 || summary?.version === 5 ? summary.generation : 0;
+  return summary !== undefined && "generation" in summary ? summary.generation : 0;
+}
+
+function attemptWatermark(summary: Summary | undefined): number {
+  return summary !== undefined && "attemptThrough" in summary ? summary.attemptThrough : 0;
 }
 
 export function attemptStatus(event: PreparedEvent, summary: Summary | undefined): "missing" | "mismatch" | "seen" | "new" {
@@ -19,7 +23,7 @@ export function attemptStatus(event: PreparedEvent, summary: Summary | undefined
   if (receipt === undefined) return "missing";
   const generation = activeGeneration(summary);
   check(receipt.generation <= generation, "future attempt generation");
-  if (receipt.sequence <= (summary?.version === 5 ? summary.attemptThrough : 0)) return "seen";
+  if (receipt.sequence <= attemptWatermark(summary)) return "seen";
   return receipt.generation === generation && receipt.generation === (event.generation ?? 0) && receipt.id === event.id
     ? "new" : "mismatch";
 }
@@ -38,13 +42,13 @@ export function currentHistory(summary: Summary | undefined, time: number): Curr
   const withdrawals = withdrawalHistory?.withdrawals ?? [];
   const truncated = summary?.version === 1 && summary.recent.length === RECENT_LIMIT
     ? summary.recent[0]?.time : withdrawalHistory?.recentTruncatedThrough;
-  const filtered = summary?.version === 3 || summary?.version === 4 || summary?.version === 5;
+  const filtered = summary !== undefined && summary.version !== 1 && summary.version !== 2;
   const withdrawnIds = filtered ? summary.withdrawnIds
     : rememberIds(undefined, withdrawals.flatMap(entry => "id" in entry ? [entry.id] : []));
   return {
-    version: 5,
+    version: 6,
     generation: activeGeneration(summary),
-    attemptThrough: summary?.version === 5 ? summary.attemptThrough : 0,
+    attemptThrough: attemptWatermark(summary),
     through,
     baseline: summary?.baseline.filter(entry => utcDay(through) - utcDay(entry.time) < BASELINE_DAYS) ?? [],
     recent: summary?.recent.filter(entry => through - entry.time <= RECENT_DAYS * DAY) ?? [],
@@ -85,7 +89,8 @@ export function withdrawAttempt(summary: CurrentSummary, event: PreparedEvent): 
   const original = entries.find(entry => entry.attempt?.sequence === receipt.sequence);
   if (original !== undefined) {
     check(original.attempt?.generation === receipt.generation && original.attempt.id === receipt.id, "dispute attempt receipt");
-    return withdraw(summary, { ...original, outcome: "disputed" });
+    const { baselineConfirmed: _confirmed, ...recorded }: RecentEntry = original;
+    return withdraw(summary, { ...recorded, outcome: "disputed" });
   }
   if (receipt.id === undefined || entries.some(entry => entry.attempt !== undefined
       && (entry.generation ?? 0) === receipt.generation && entry.id === receipt.id)) return summary;
@@ -131,20 +136,32 @@ export function withdraw(summary: CurrentSummary, disputed: PreparedEvent): Curr
   }
 }
 
-export function learn(summary: CurrentSummary, event: HistoryEntry): CurrentSummary {
-  let baseline = summary.baseline;
-  if (event.outcome === "accepted") {
-    const day = utcDay(event.time);
-    const dailySamples = baseline.filter(entry => utcDay(entry.time) === day).length;
-    const sampledRecently = baseline.some(entry => entry.action === event.action && event.time - entry.time < DAY);
-    if (dailySamples < DAILY_SAMPLES && !sampledRecently) baseline = [...baseline, event];
-  }
+export function recordAttempt(summary: CurrentSummary, event: HistoryEntry): CurrentSummary {
   const dropped = summary.recent.length === RECENT_LIMIT ? summary.recent[0] : undefined;
   return {
     ...summary,
-    baseline,
     recent: [...summary.recent.slice(1 - RECENT_LIMIT), event],
     ...(dropped !== undefined && summary.through - dropped.time <= DAY
       ? { recentTruncatedThrough: dropped.time } : {}),
   };
+}
+
+export function admitConfirmedAttempt(summary: CurrentSummary, receipt: AttemptReceipt): CurrentSummary {
+  if (receipt.generation !== summary.generation) return summary;
+  const index = summary.recent.findIndex(entry => entry.attempt?.sequence === receipt.sequence
+    && entry.attempt.generation === receipt.generation && entry.attempt.id === receipt.id);
+  const matched = summary.recent[index];
+  if (matched?.outcome !== "accepted" || matched.baselineConfirmed) return summary;
+
+  const recent = summary.recent.slice();
+  recent[index] = { ...matched, baselineConfirmed: true };
+  const day = utcDay(matched.time);
+  const dailySamples = summary.baseline.filter(entry => utcDay(entry.time) === day).length;
+  const nearby = summary.baseline.some(entry => entry.action === matched.action && Math.abs(matched.time - entry.time) < DAY);
+  if (dailySamples >= DAILY_SAMPLES || nearby) return { ...summary, recent };
+
+  const { baselineConfirmed: _flag, ...sample } = matched;
+  const baseline = [...summary.baseline, sample].sort((left, right) => left.time - right.time
+    || (left.attempt?.sequence ?? 0) - (right.attempt?.sequence ?? 0));
+  return { ...summary, baseline, recent };
 }

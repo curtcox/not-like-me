@@ -103,11 +103,11 @@ export function score(
 
   const lastUse = Math.max(
     actionSamples.at(-1)?.time ?? -Infinity,
-    recentAction.filter(entry => entry.outcome === "accepted").at(-1)?.time ?? -Infinity,
+    recentAction.filter(entry => entry.baselineConfirmed).at(-1)?.time ?? -Infinity,
   );
   const gap = event.time - lastUse;
   if (Number.isFinite(lastUse) && gap > expected.gapDays * DAY) {
-    add("long_gap", `${Math.floor(gap / DAY)} full days since the last retained accepted use of this action.`);
+    add("long_gap", `${Math.floor(gap / DAY)} full days since the last retained confirmed use of this action.`);
   }
   const refusals = recent.filter(entry => entry.outcome === "refused" && event.time - entry.time <= DAY).length;
   if (refusals >= expected.refusalLimit) add("recent_refusals", `${refusals} refusals in the prior 24 hours.`);
