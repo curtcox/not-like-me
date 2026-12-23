@@ -87,4 +87,5 @@
 
 - [x] Build a guided sequence for genuine learning and a retry with reissued metadata ^walkthrough-build
 - [x] Verify library results and Fragment Kit links, drafts, and JSON in local tests ^walkthrough-verify after:walkthrough-build
-- [/] Verify the walkthrough on GitHub Pages ^walkthrough-deploy after:walkthrough-verify
+- [x] Verify the walkthrough on GitHub Pages ^walkthrough-deploy after:walkthrough-verify
+  Verified all six steps, fresh-browser Fragment Kit links, draft and JSON restore, and mobile layout on the published site.
