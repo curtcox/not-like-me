@@ -142,6 +142,11 @@ export const walkthroughSteps = Object.freeze([
     text: "The original request store allocates a higher sequence for a genuinely new view on the same device. The matching journal row confirms this attempt and adds a baseline sample. The proposed view now assesses as ordinary. This safeguard depends on the app resolving the same original request across retries.",
     call: "summary = registerOperation(summary, genuineOperation, genuineRequestSequence)\nsummary = summarize(summary, genuineAttempt)\nsummary = confirmOperation(summary, genuineOperation, genuineRequestSequence, genuineEvidence)",
   },
+  {
+    id: "request-store-error", label: "Request store error", title: "See what happens when the request store also treats the retry as new",
+    text: "Rewind to the same retry with the same mistaken journal row. The trusted request store now assigns the retry a fresh sequence, so registration succeeds. The library receives the same inputs it would for a genuine request and learns the retry as its sixth baseline sample. The proposed view now assesses as ordinary. The app’s existing verification still applies.",
+    call: "summary = registerOperation(summary, remintedOperation, mistakenRequestSequence)\nsummary = summarize(summary, remintedAttempt)\nsummary = confirmOperation(summary, remintedOperation, mistakenRequestSequence, mistakenEvidence)",
+  },
 ]);
 
 export function walkthroughDocument(step) {
@@ -156,6 +161,7 @@ export function walkthroughScenario(step) {
   const [registration, observation, mistakenConfirmation] = confirmed(reminted);
   const rejected = { ...mistakenConfirmation, evidence: genuine[2].evidence };
   const retryHistory = [...genuine, registration, observation];
+  const misclassifiedHistory = [...retryHistory, mistakenConfirmation];
   const requestSequence = genuine[0].requestSequence;
   const guardedHistory = [
     ...genuine,
@@ -171,9 +177,10 @@ export function walkthroughScenario(step) {
     warm: genuine,
     retry: retryHistory,
     blocked: [...retryHistory, rejected],
-    "journal-error": [...retryHistory, mistakenConfirmation],
+    "journal-error": misclassifiedHistory,
     "stable-request": guardedHistory,
     "genuine-next": [...guardedHistory, ...confirmed(next)],
+    "request-store-error": misclassifiedHistory,
   };
   const records = historyByStep[step];
   const probe = records.includes(observation);

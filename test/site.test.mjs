@@ -138,6 +138,45 @@ test("a genuine request still teaches after the guarded retry, including for a n
   assert.ok(learned.result.reasons.some(reason => reason.code === "not_enough_history"));
 });
 
+test("a fresh sequence from the trusted request store lets the retry teach when the journal also matches", () => {
+  const guarded = walkthroughScenario("stable-request");
+  const shared = readScenarioLink(shareScenario(walkthroughDocument("request-store-error"), siteUrl));
+  const mistaken = walkthroughScenario(shared.walkthrough);
+  const [registration, observation, confirmation] = mistaken.history.slice(-3);
+  const [guardedRegistration, guardedObservation, guardedConfirmation] = guarded.history.slice(-3);
+  const before = evaluateScenario(guarded);
+  const after = evaluateScenario(mistaken);
+
+  assert.deepEqual(mistaken.history.slice(0, -3), guarded.history.slice(0, -3));
+  assert.deepEqual(mistaken.candidate, guarded.candidate);
+  assert.deepEqual(registration, { ...guardedRegistration, requestSequence: confirmation.requestSequence });
+  assert.deepEqual(observation, guardedObservation);
+  assert.deepEqual(confirmation, { ...guardedConfirmation, requestSequence: registration.requestSequence });
+  assert.ok(registration.requestSequence > before.summary.requestThrough);
+  assert.equal(after.summary.requestThrough, registration.requestSequence);
+  assert.equal(after.summary.evidenceThrough, confirmation.evidence.sequence);
+  assert.deepEqual(after.summary.recent, before.summary.recent);
+  assert.equal(before.summary.baseline.length, 5);
+  assert.deepEqual(after.summary.baseline, [...before.summary.baseline, before.summary.recent.at(-1)]);
+  assert.equal(after.summary.baseline.at(-1).attempt.id, observation.attempt.id);
+  assert.equal(before.result.level, "unusual");
+  assert.deepEqual(after.result, { level: "ordinary", reasons: [] });
+});
+
+test("a fresh request-store sequence alone cannot make an original journal row teach again", () => {
+  const mistaken = walkthroughScenario("request-store-error");
+  const last = mistaken.history.at(-1);
+  last.evidence = mistaken.history[2].evidence;
+
+  const { result, summary } = evaluateScenario(mistaken);
+  const { summary: warm } = evaluateScenario(walkthroughScenario("warm"));
+  assert.equal(summary.requestThrough, last.requestSequence);
+  assert.equal(summary.evidenceThrough, warm.evidenceThrough);
+  assert.deepEqual(summary.baseline, warm.baseline);
+  assert.equal(result.level, "unusual");
+  assert.ok(result.reasons.some(reason => reason.code === "first_device"));
+});
+
 test("Fragment Kit links, files, and drafts preserve compact walkthrough steps", () => {
   for (const { id } of walkthroughSteps) {
     const step = walkthroughDocument(id);

@@ -6,7 +6,7 @@ The TypeScript library ships as ES modules for Node, Cloudflare Workers, and mod
 
 **[Open the interactive guide and playground](https://curtcox.github.io/not-like-me/)** to assess fictional actions, edit the history and policy, and replay the results. Save a draft in your browser or transfer the complete scenario with a share link or JSON file. The demo uses [Fragment Kit](https://github.com/curtcox/Tools-for-pages-with-state-in-URL-fragments) for scenario storage and transfer. Use made-up data in anything you share.
 
-**[Follow the baseline walkthrough](https://curtcox.github.io/not-like-me/#walkthrough)** to compare a genuine attempt with a retry that has reissued metadata and a mistaken journal row. The last two steps show how a preserved original request sequence blocks the retry and lets a genuine new request teach the baseline. Use **Copy step link** to reopen the same step in another browser.
+**[Follow the baseline walkthrough](https://curtcox.github.io/not-like-me/#walkthrough)** to see how a preserved original request sequence blocks a retry with reissued metadata and a mistaken journal row, while genuine new requests still teach the baseline. The final step shows what happens when the trusted request store also treats the retry as new. Use **Copy step link** to reopen the same step in another browser.
 
 ## At a glance
 

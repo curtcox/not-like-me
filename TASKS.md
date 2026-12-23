@@ -103,3 +103,9 @@
 - [x] Test genuine learning, cold start, and Fragment Kit step links locally ^walkthrough-original-request-test after:walkthrough-original-request
 - [x] Verify both shareable steps on GitHub Pages ^walkthrough-original-request-verify after:walkthrough-original-request-test
   Verified both Fragment Kit links in a fresh browser, the baseline and assessment changes, draft and JSON restore, and mobile layout.
+
+## Walkthrough with a mistaken original request store
+
+- [x] Compare the same retry with its original sequence and a fresh sequence from the trusted store ^walkthrough-request-store-error
+- [x] Test the baseline outcomes and Fragment Kit link locally ^walkthrough-request-store-test after:walkthrough-request-store-error
+- [/] Verify the shareable step on GitHub Pages ^walkthrough-request-store-verify after:walkthrough-request-store-test

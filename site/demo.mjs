@@ -154,7 +154,7 @@ function renderWalkthrough(step, summary, result) {
   const baseline = summary?.baseline.length ?? 0;
   const recent = summary?.recent.length ?? 0;
   const evidence = byId("walkthrough-evidence");
-  evidence.hidden = !["blocked", "journal-error", "stable-request", "genuine-next"].includes(step);
+  evidence.hidden = !["blocked", "journal-error", "stable-request", "genuine-next", "request-store-error"].includes(step);
   if (step === "blocked") {
     const { evidence: original } = current.history.at(-1);
     evidence.textContent = `Journal row ${original.sequence} was already covered by the journal watermark (${summary.evidenceThrough}).`;
@@ -167,6 +167,9 @@ function renderWalkthrough(step, summary, result) {
   } else if (step === "genuine-next") {
     const { requestSequence, evidence: accepted } = current.history.at(-1);
     evidence.textContent = `New request ${requestSequence} is confirmed by journal row ${accepted.sequence}.`;
+  } else if (step === "request-store-error") {
+    const { requestSequence, evidence: mistaken } = current.history.at(-1);
+    evidence.textContent = `The store gives the retry request ${requestSequence}. Journal row ${mistaken.sequence} confirms that reissued attempt.`;
   }
   byId("walkthrough-state").textContent = `${baseline} baseline · ${recent} recent · ${titles[result.level]}`;
   byId("previous-step").disabled = index === 0;
