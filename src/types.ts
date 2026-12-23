@@ -14,8 +14,10 @@ export interface Event {
   readonly tags?: readonly string[];
   /** Stable caller-assigned identifier. Reuse it for retries of the same event. */
   readonly id?: string;
-  /** Generation assigned when the attempt originates. Omit for generation zero. */
+  /** Legacy incoming stamp. A positive stamp alone cannot establish the event's origin. */
   readonly generation?: number;
+  /** Persisted generation assigned once at origination. Required for learning in positive generations. */
+  readonly originGeneration?: number;
 }
 
 export interface HistoryEntry {

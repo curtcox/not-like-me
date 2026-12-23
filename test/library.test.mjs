@@ -473,7 +473,7 @@ test("rotation restores learning from a saturated legacy filter and retires stal
   assert.deepEqual(summarize(rotated, { ...stale, time: time + 65 * DAY }), rotated);
   assert.deepEqual(summarize(rotated, event(time, { action: DELETE })), rotated);
 
-  const fresh = event(time, { action: DELETE, id: "event-seaglass", generation: rotated.generation });
+  const fresh = event(time, { action: DELETE, id: "event-seaglass", originGeneration: rotated.generation });
   const learned = summarize(rotated, fresh);
   assert.equal(learned.baseline.at(-1).id, fresh.id);
   assert.equal(learned.recent.at(-1).generation, 1);
@@ -481,14 +481,14 @@ test("rotation restores learning from a saturated legacy filter and retires stal
   assert.equal(withdrawalFilterStatus(disputed).bitsSet, 4);
   const twiceRotated = rotateWithdrawalGeneration(disputed);
   assert.deepEqual(summarize(twiceRotated, { ...fresh, time: time + DAY }), twiceRotated);
-  assert.equal(summarize(twiceRotated, { ...fresh, id: "event-ochre", generation: 2 }).baseline.at(-1).id, "event-ochre");
+  assert.equal(summarize(twiceRotated, { ...fresh, id: "event-ochre", originGeneration: 2 }).baseline.at(-1).id, "event-ochre");
 });
 
 test("rotation keeps withdrawals scoped to the generation even when IDs overlap", () => {
   const time = START + 7 * DAY;
   const old = event(time, { action: DELETE, id: "event-garnet" });
   const summary = rotateWithdrawalGeneration(summarize(regularHistory(), old));
-  const fresh = event(time + DAY, { action: DELETE, id: old.id, generation: 1 });
+  const fresh = event(time + DAY, { action: DELETE, id: old.id, originGeneration: 1 });
   const learned = summarize(summary, fresh);
   assert.ok(learned.baseline.some(entry => entry.id === old.id && entry.generation === undefined));
   assert.ok(learned.baseline.some(entry => entry.id === fresh.id && entry.generation === 1));
@@ -512,7 +512,7 @@ test("future generations cannot bypass suppression and corrupt generation values
   const time = START + 7 * DAY;
   const seeded = regularHistory();
   const current = rotateWithdrawalGeneration(seeded);
-  const future = event(time, { generation: 2 });
+  const future = event(time, { originGeneration: 2 });
   const invalid = event(time, { generation: -1 });
   assert.throws(() => summarize(undefined, future), /future event generation/);
   assert.throws(() => summarize(current, future), /future event generation/);
@@ -530,7 +530,7 @@ test("future generations cannot bypass suppression and corrupt generation values
 test("replay applies rotation markers in input order and ignores retired retries", () => {
   const initial = event(START, { id: "event-replay-fern" });
   const original = event(START + DAY, { action: DELETE, id: "event-replay-heather" });
-  const fresh = event(START + 2 * DAY, { id: "event-replay-lilac", generation: 1 });
+  const fresh = event(START + 2 * DAY, { id: "event-replay-lilac", originGeneration: 1 });
   const rotation = { type: "rotate_withdrawal_generation" };
   const stream = [initial, { ...original, outcome: "disputed" }, rotation, original, fresh,
     { ...original, time: START + 90 * DAY }];
@@ -541,4 +541,69 @@ test("replay applies rotation markers in input order and ignores retired retries
   assert.throws(() => replay([initial, fresh], {}), /future event generation/);
   assert.throws(() => replay([rotation], {}), /replay rotation/);
   assert.throws(() => replay([initial, { ...rotation, generation: 2 }], {}), /replay marker fields/);
+});
+
+test("a current generation stamp alone cannot teach history after rotation", () => {
+  const time = START + 7 * DAY;
+  const original = event(time, { action: DELETE, id: "event-restamp-lavender" });
+  const disputed = summarize(regularHistory(), { ...original, outcome: "disputed" });
+  const rotated = rotateWithdrawalGeneration(disputed);
+  const retry = { ...original, generation: rotated.generation, time: time + DAY };
+  assert.deepEqual(summarize(rotated, retry), rotated);
+  assert.deepEqual(codes(assess(retry, rotated, {})), ["unverified_event_generation"]);
+});
+
+test("persisted origin blocks restamped ID-bearing and ID-less retries across multiple rotations", () => {
+  const first = rotateWithdrawalGeneration(regularHistory());
+  const time = START + 7 * DAY;
+  const original = event(time, { action: DELETE, id: "event-restamp-pewter", originGeneration: 1 });
+  const firstWithDispute = summarize(first, { ...original, outcome: "disputed" });
+  const rotated = rotateWithdrawalGeneration(firstWithDispute);
+
+  for (const id of [original.id, undefined]) {
+    const retry = { ...original, id, time: time + 61 * DAY, generation: rotated.generation };
+    assert.equal(assess(retry, rotated, {}).level, "unusual");
+    assert.deepEqual(codes(assess(retry, rotated, {})), ["retired_event_generation"]);
+    assert.deepEqual(summarize(rotated, retry), rotated);
+    assert.deepEqual(summarize(rotated, { ...retry, outcome: "refused" }), rotated);
+  }
+
+  const fresh = event(time + DAY, { action: DELETE, id: "event-restamp-fresh", originGeneration: rotated.generation });
+  const learned = summarize(rotated, fresh);
+  assert.equal(learned.baseline.at(-1).id, fresh.id);
+  assert.equal(learned.recent.at(-1).generation, 2);
+  assert.throws(() => summarize(rotated, { ...fresh, originGeneration: NaN }), /origin generation/);
+});
+
+test("a dispute uses its recorded origin even when the incoming stamp was overwritten", () => {
+  const time = START + 7 * DAY;
+  const original = event(time, { action: DELETE, id: "event-restamp-coral", originGeneration: 0 });
+  const rotated = rotateWithdrawalGeneration(summarize(regularHistory(), original));
+  const fresh = { ...original, time: time + DAY, originGeneration: 1 };
+  const learned = summarize(rotated, fresh);
+  const dispute = { ...original, outcome: "disputed", generation: 1, time: time + 61 * DAY };
+
+  const corrected = summarize(learned, dispute);
+  assert.deepEqual(corrected, removeDisputed(learned, dispute));
+  assert.equal(corrected.through, learned.through);
+  assert.deepEqual(corrected.baseline.filter(entry => entry.id === original.id).map(entry => entry.generation), [1]);
+  assert.deepEqual(corrected.recent.filter(entry => entry.id === original.id).map(entry => entry.generation), [1]);
+  assert.throws(() => summarize(learned, { ...dispute, originGeneration: undefined }), /dispute origin generation/);
+  assert.throws(() => removeDisputed(learned, { ...dispute, originGeneration: undefined }), /dispute origin generation/);
+});
+
+test("replay skips restamped retries and preserves the original scope of disputes", () => {
+  const initial = event(START, { action: DELETE, id: "event-restamp-moss", originGeneration: 0 });
+  const rotation = { type: "rotate_withdrawal_generation" };
+  const restamped = { ...initial, time: START + DAY, generation: 1 };
+  const fresh = { ...initial, time: START + 2 * DAY, originGeneration: 1 };
+  const final = { ...fresh, time: START + 3 * DAY, id: "event-restamp-amaranth" };
+  const oldDispute = { ...restamped, outcome: "disputed", time: START + 61 * DAY };
+  assert.deepEqual(replay([initial, rotation, restamped, { ...restamped, originGeneration: undefined }, fresh,
+    oldDispute, final], { minHistoryDays: 1 }), {
+    levels: { ordinary: 2, unusual: 1, alarming: 0 },
+    reasons: { not_enough_history: 1 },
+  });
+  assert.throws(() => replay([initial, rotation, { ...oldDispute, originGeneration: undefined }], {}),
+    /dispute origin generation/);
 });

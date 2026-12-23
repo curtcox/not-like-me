@@ -14,11 +14,16 @@ const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const identityFields = ["action", "id", "target", "deviceId", "place"] as const;
 const entryFields = [...identityFields, "time", "hour", "weekday", "generation"];
 const withdrawalEventFields = entryFields.filter(field => field !== "id");
-const eventFields = [...identityFields, "time", "timeZone", "outcome", "tags", "generation"];
+const eventFields = [...identityFields, "time", "timeZone", "outcome", "tags", "generation", "originGeneration"];
 
 export type PreparedEvent = HistoryEntry | (Omit<HistoryEntry, "outcome"> & {
   readonly outcome: "disputed";
 });
+
+export interface PreparedInput {
+  readonly event: PreparedEvent;
+  readonly unverifiedGeneration?: number;
+}
 
 export function check(condition: unknown, field: string): asserts condition {
   if (!condition) throw new TypeError(`Invalid ${field}`);
@@ -54,12 +59,13 @@ function identity(value: Record<string, unknown>): void {
   }
 }
 
-export function prepare(event: Event): PreparedEvent {
+export function prepare(event: Event): PreparedInput {
   record(event, "event");
   fields(event, eventFields, "event fields");
   identity(event);
   integer(event.time, -MAX_TIME, MAX_TIME, "event time");
   if (event.generation !== undefined) integer(event.generation, 0, Number.MAX_SAFE_INTEGER, "event generation");
+  if (event.originGeneration !== undefined) integer(event.originGeneration, 0, Number.MAX_SAFE_INTEGER, "origin generation");
   check(event.outcome === "accepted" || event.outcome === "refused" || event.outcome === "disputed", "outcome");
   if (event.tags !== undefined) {
     check(Array.isArray(event.tags) && event.tags.length <= 32, "tags");
@@ -79,18 +85,22 @@ export function prepare(event: Event): PreparedEvent {
   integer(hour, 0, 23, "local hour");
   integer(weekday, 0, 6, "local weekday");
 
-  return {
+  const prepared: PreparedEvent = {
     action: event.action,
     time: event.time,
     outcome: event.outcome,
     hour,
     weekday,
-    ...(event.generation === undefined ? {} : { generation: event.generation }),
+    ...(event.originGeneration === undefined ? {} : { generation: event.originGeneration }),
     ...(event.target === undefined ? {} : { target: event.target }),
     ...(event.deviceId === undefined ? {} : { deviceId: event.deviceId }),
     ...(event.place === undefined ? {} : { place: event.place }),
     ...(event.id === undefined ? {} : { id: event.id }),
   };
+  if (event.originGeneration === undefined && event.generation !== undefined && event.generation > 0) {
+    return { event: prepared, unverifiedGeneration: event.generation };
+  }
+  return { event: prepared };
 }
 
 function validateEntryData(value: Record<string, unknown>, generation: number): void {

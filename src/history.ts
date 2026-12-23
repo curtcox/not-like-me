@@ -3,7 +3,7 @@ import {
   BASELINE_DAYS, check, DAILY_SAMPLES, DAY, matchesWithdrawal, RECENT_DAYS, RECENT_LIMIT,
   utcDay, WITHDRAWAL_LIMIT,
 } from "./validation.js";
-import type { PreparedEvent } from "./validation.js";
+import type { PreparedEvent, PreparedInput } from "./validation.js";
 import { mayContainId, rememberIds } from "./withdrawn-ids.js";
 
 export function requireChronology(event: PreparedEvent, summary: Summary | undefined): void {
@@ -14,11 +14,12 @@ export function activeGeneration(summary: Summary | undefined): number {
   return summary?.version === 4 ? summary.generation : 0;
 }
 
-export function isRetired(event: PreparedEvent, summary: Summary | undefined): boolean {
-  const generation = event.generation ?? 0;
+export function generationStatus(input: PreparedInput, summary: Summary | undefined): "active" | "retired" | "unverified" {
+  const generation = input.unverifiedGeneration ?? input.event.generation ?? 0;
   const active = activeGeneration(summary);
   check(generation <= active, "future event generation");
-  return generation < active;
+  if (input.unverifiedGeneration !== undefined) return "unverified";
+  return generation < active ? "retired" : "active";
 }
 
 export function currentHistory(summary: Summary | undefined, time: number): CurrentSummary {

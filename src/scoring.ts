@@ -15,14 +15,16 @@ export function score(
   history: CurrentSummary,
   policy: ResolvedPolicy,
   extraSignals: readonly ExtraSignal[],
-  suppression?: "possible_disputed_event" | "retired_event_generation",
+  suppression?: "possible_disputed_event" | "retired_event_generation" | "unverified_event_generation",
 ): Assessment {
   const reasons: Reason[] = [];
   const baselineDays = new Set(history.baseline.map(entry => utcDay(entry.time))).size;
   if (baselineDays < policy.minHistoryDays) {
     reasons.push({ code: "not_enough_history", text: "not enough history", weight: 0 });
   }
-  if (event.outcome === "disputed") {
+  if (suppression === "unverified_event_generation") {
+    reasons.push({ code: "unverified_event_generation", text: "This event is missing its generation at origination.", weight: 0 });
+  } else if (event.outcome === "disputed") {
     reasons.push({ code: "disputed_event", text: "This event is disputed.", weight: 0 });
   } else if (suppression === "possible_disputed_event") {
     reasons.push({ code: "possible_disputed_event", text: "This event may match an earlier withdrawal.", weight: 0 });

@@ -26,3 +26,9 @@
 - [x] Add generation rotation and reject retired retries ^saturation-fix after:saturation-review
 - [x] Test recovery, replay, and legacy migration ^saturation-tests after:saturation-fix
 - [x] Verify locally and push the fix to main ^saturation-delivery after:saturation-tests
+
+## Restamped retries
+
+- [x] Reproduce learning from a stale retry stamped with the current generation ^restamp-review
+- [x] Scope learning and disputes to the original generation ^restamp-fix after:restamp-review
+- [x] Verify the regressions and push to main ^restamp-delivery after:restamp-fix

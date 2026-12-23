@@ -1,5 +1,5 @@
 import {
-  currentHistory, isRepeated, isRetired, isWithdrawn, learn, possiblyWithdrawn, requireChronology, withdraw,
+  currentHistory, generationStatus, isRepeated, isWithdrawn, learn, possiblyWithdrawn, requireChronology, withdraw,
 } from "./history.js";
 import { resolvePolicy } from "./policy.js";
 import { score } from "./scoring.js";
@@ -18,9 +18,11 @@ export type {
 /** Return a new bounded summary. Use undefined before the first event. */
 export function summarize(summary: Summary | undefined, event: Event): CurrentSummary {
   validateSummary(summary);
-  const prepared = prepare(event);
-  const retired = isRetired(prepared, summary);
-  if (summary !== undefined && retired) {
+  const input = prepare(event);
+  const prepared = input.event;
+  const status = generationStatus(input, summary);
+  if (summary !== undefined && status !== "active") {
+    check(status !== "unverified" || prepared.outcome !== "disputed", "dispute origin generation");
     const history = currentHistory(summary, summary.through);
     return prepared.outcome === "disputed" ? withdraw(history, prepared) : history;
   }
@@ -37,14 +39,16 @@ export function assess(
   extraSignals: readonly ExtraSignal[] = [],
 ): Assessment {
   validateSummary(summary);
-  const prepared = prepare(event);
-  const retired = isRetired(prepared, summary);
-  if (!retired) requireChronology(prepared, summary);
+  const input = prepare(event);
+  const prepared = input.event;
+  const status = generationStatus(input, summary);
+  if (status === "active") requireChronology(prepared, summary);
   const resolved = resolvePolicy(policy);
   validateSignals(extraSignals);
   const candidate = isWithdrawn(summary, prepared) ? { ...prepared, outcome: "disputed" as const } : prepared;
-  const history = currentHistory(summary, retired && summary !== undefined ? summary.through : prepared.time);
-  if (retired) return score(candidate, history, resolved, extraSignals, "retired_event_generation");
+  const history = currentHistory(summary, status !== "active" && summary !== undefined ? summary.through : prepared.time);
+  if (status === "unverified") return score(candidate, history, resolved, extraSignals, "unverified_event_generation");
+  if (status === "retired") return score(candidate, history, resolved, extraSignals, "retired_event_generation");
   const suppression = possiblyWithdrawn(summary, prepared) ? "possible_disputed_event" : undefined;
   return score(candidate, history, resolved, extraSignals, suppression);
 }
@@ -53,9 +57,9 @@ export function assess(
 export function removeDisputed(summary: Summary, event: Event): CurrentSummary {
   validateSummary(summary);
   check(summary !== undefined, "summary");
-  const prepared = prepare(event);
-  isRetired(prepared, summary);
-  return withdraw(currentHistory(summary, summary.through), prepared);
+  const input = prepare(event);
+  check(generationStatus(input, summary) !== "unverified", "dispute origin generation");
+  return withdraw(currentHistory(summary, summary.through), input.event);
 }
 
 /** Inspect occupancy so callers can rotate before saturation. */
@@ -98,8 +102,11 @@ export function replay(events: readonly ReplayEntry[], policy: Policy): ReplayRe
       summary = rotateWithdrawalGeneration(summary);
       continue;
     }
-    const prepared = prepare(event);
-    if (isRetired(prepared, summary) && summary !== undefined) {
+    const input = prepare(event);
+    const prepared = input.event;
+    const status = generationStatus(input, summary);
+    if (status !== "active" && summary !== undefined) {
+      check(status !== "unverified" || prepared.outcome !== "disputed", "dispute origin generation");
       if (prepared.outcome === "disputed") summary = withdraw(summary, prepared);
       continue;
     }
