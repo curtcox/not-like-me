@@ -96,3 +96,9 @@
 - [x] Verify the regression and step sharing locally ^walkthrough-journal-test after:walkthrough-journal-error
 - [x] Verify the shareable step on GitHub Pages ^walkthrough-journal-verify after:walkthrough-journal-test
   Verified the baseline and assessment change, fresh-browser Fragment Kit link, draft and JSON restore, and mobile layout.
+
+## Walkthrough with an independent original request
+
+- [x] Show how a preserved request sequence blocks learning from the retry even with a mistaken journal row ^walkthrough-original-request
+- [x] Test genuine learning, cold start, and Fragment Kit step links locally ^walkthrough-original-request-test after:walkthrough-original-request
+- [/] Verify both shareable steps on GitHub Pages ^walkthrough-original-request-verify after:walkthrough-original-request-test

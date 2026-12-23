@@ -6,7 +6,7 @@ The TypeScript library ships as ES modules for Node, Cloudflare Workers, and mod
 
 **[Open the interactive guide and playground](https://curtcox.github.io/not-like-me/)** to assess fictional actions, edit the history and policy, and replay the results. Save a draft in your browser or transfer the complete scenario with a share link or JSON file. The demo uses [Fragment Kit](https://github.com/curtcox/Tools-for-pages-with-state-in-URL-fragments) for scenario storage and transfer. Use made-up data in anything you share.
 
-**[Follow the baseline walkthrough](https://curtcox.github.io/not-like-me/#walkthrough)** to see a genuine attempt teach the baseline. Compare what happens to a stale retry with reissued metadata when the journal returns its original row and when it mistakenly writes a fresh, matching row. Use **Copy step link** to reopen the same step in another browser.
+**[Follow the baseline walkthrough](https://curtcox.github.io/not-like-me/#walkthrough)** to compare a genuine attempt with a retry that has reissued metadata and a mistaken journal row. The last two steps show how a preserved original request sequence blocks the retry and lets a genuine new request teach the baseline. Use **Copy step link** to reopen the same step in another browser.
 
 ## At a glance
 
@@ -96,6 +96,8 @@ Keep a durable backend idempotency record for each operation. On first creation,
 Confirmation compares the journal observation with the retained original receipt, outcome, timestamp, and scoring fields. It consumes a matching journal position at most once, including when the sampling limits skip the observation. Positions at or below the journal watermark stay blocked across expiry, disputes, and rotation. Process journal confirmations in increasing position order and serialize all summary updates per user. Up to 128 pending bindings are retained and expire after seven days against the summary's timestamp watermark or on rotation. A fresh summary can move beyond cold start as enough genuine samples accumulate.
 
 If a retry gets a new request sequence, idempotency record, event identity, and receipt, its original journal row still cannot confirm the reminted attempt. If the trusted journal creates a second operation with a new position and matching reminted evidence, the library receives the same inputs as it would for a genuinely new operation. The application owns the journal's authority and must protect its first observation.
+
+To tolerate both a producer reissuing metadata and a mistaken journal record, allocate the `requestSequence` at a trusted boundary before either system handles the request. For example, persist it alongside the original intent in a per-user request store and carry a reference to that record in a validated retry envelope. Resolve the reference on each delivery and supply the stored sequence to both `registerOperation` and `confirmOperation`. A retry keeps the original sequence even if every downstream identifier changes. Only allocate a higher sequence when the trusted boundary establishes a new request. If a retry reference is missing, expired, or unknown, skip baseline admission unless that boundary can recover the original record. If every trusted source presents the retry as a new request, the library has no evidence to distinguish it from a genuine one.
 
 ## Public API
 

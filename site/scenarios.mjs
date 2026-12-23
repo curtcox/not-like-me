@@ -132,6 +132,16 @@ export const walkthroughSteps = Object.freeze([
     text: "The trusted journal mistakenly creates a fresh row that matches the reissued attempt. The library sees the same inputs it would get for a genuinely new operation, so it adds the retry to the baseline. The same proposed view now assesses as ordinary. The app must preserve the original journal row across retries and keep its existing verification in place.",
     call: "summary = confirmOperation(summary, remintedOperation, newRequestSequence, mistakenEvidence)",
   },
+  {
+    id: "stable-request", label: "Preserve request", title: "Use the original request sequence to block learning",
+    text: "Rewind to the same retry and the same mistaken journal row. This time the app resolves the request sequence from its original request record, stored separately from the producer and journal. The sequence is already used, so registration creates no pending operation. The journal row cannot teach the baseline, and the proposed view stays unusual.",
+    call: "summary = registerOperation(summary, remintedOperation, originalRequestSequence)\nsummary = summarize(summary, remintedAttempt)\nsummary = confirmOperation(summary, remintedOperation, originalRequestSequence, mistakenEvidence)",
+  },
+  {
+    id: "genuine-next", label: "Learn genuine action", title: "Confirm a genuinely new request",
+    text: "The original request store allocates a higher sequence for a genuinely new view on the same device. The matching journal row confirms this attempt and adds a baseline sample. The proposed view now assesses as ordinary. This safeguard depends on the app resolving the same original request across retries.",
+    call: "summary = registerOperation(summary, genuineOperation, genuineRequestSequence)\nsummary = summarize(summary, genuineAttempt)\nsummary = confirmOperation(summary, genuineOperation, genuineRequestSequence, genuineEvidence)",
+  },
 ]);
 
 export function walkthroughDocument(step) {
@@ -146,6 +156,14 @@ export function walkthroughScenario(step) {
   const [registration, observation, mistakenConfirmation] = confirmed(reminted);
   const rejected = { ...mistakenConfirmation, evidence: genuine[2].evidence };
   const retryHistory = [...genuine, registration, observation];
+  const requestSequence = genuine[0].requestSequence;
+  const guardedHistory = [
+    ...genuine,
+    { ...registration, requestSequence },
+    observation,
+    { ...mistakenConfirmation, requestSequence },
+  ];
+  const next = makeEvent(7, "2026-01-12T17:30:00Z", { deviceId: reminted.deviceId });
   const historyByStep = {
     cold: [],
     observe: genuine.slice(0, 2),
@@ -154,12 +172,15 @@ export function walkthroughScenario(step) {
     retry: retryHistory,
     blocked: [...retryHistory, rejected],
     "journal-error": [...retryHistory, mistakenConfirmation],
+    "stable-request": guardedHistory,
+    "genuine-next": [...guardedHistory, ...confirmed(next)],
   };
-  const probe = step === "retry" || step === "blocked" || step === "journal-error";
+  const records = historyByStep[step];
+  const probe = records.includes(observation);
   const candidate = probe
     ? makeEvent(20, "2026-01-13T15:30:00Z", { deviceId: reminted.deviceId })
     : makeEvent(20, MONDAY);
-  return { version: 1, history: historyByStep[step], candidate, policy: {}, extraSignals: [] };
+  return { version: 1, history: records, candidate, policy: {}, extraSignals: [] };
 }
 
 export function validateSharedDocument(value) {
