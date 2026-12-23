@@ -101,4 +101,5 @@
 
 - [x] Show how a preserved request sequence blocks learning from the retry even with a mistaken journal row ^walkthrough-original-request
 - [x] Test genuine learning, cold start, and Fragment Kit step links locally ^walkthrough-original-request-test after:walkthrough-original-request
-- [/] Verify both shareable steps on GitHub Pages ^walkthrough-original-request-verify after:walkthrough-original-request-test
+- [x] Verify both shareable steps on GitHub Pages ^walkthrough-original-request-verify after:walkthrough-original-request-test
+  Verified both Fragment Kit links in a fresh browser, the baseline and assessment changes, draft and JSON restore, and mobile layout.
