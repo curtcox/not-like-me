@@ -1,4 +1,4 @@
-import type { CurrentSummary, Summary, Withdrawal } from "./types.js";
+import type { CurrentSummary, HistoryEntry, Summary, Withdrawal } from "./types.js";
 import {
   BASELINE_DAYS, check, DAILY_SAMPLES, DAY, matchesWithdrawal, RECENT_DAYS, RECENT_LIMIT,
   utcDay, WITHDRAWAL_LIMIT,
@@ -10,23 +10,36 @@ export function requireChronology(event: PreparedEvent, summary: Summary | undef
   check(summary === undefined || event.time >= summary.through || event.outcome === "disputed", "event chronology");
 }
 
+export function activeGeneration(summary: Summary | undefined): number {
+  return summary?.version === 4 ? summary.generation : 0;
+}
+
+export function isRetired(event: PreparedEvent, summary: Summary | undefined): boolean {
+  const generation = event.generation ?? 0;
+  const active = activeGeneration(summary);
+  check(generation <= active, "future event generation");
+  return generation < active;
+}
+
 export function currentHistory(summary: Summary | undefined, time: number): CurrentSummary {
   const through = Math.max(time, summary?.through ?? time);
   const withdrawalHistory = summary?.version === 1 ? undefined : summary;
   const withdrawals = withdrawalHistory?.withdrawals ?? [];
   const truncated = summary?.version === 1 && summary.recent.length === RECENT_LIMIT
     ? summary.recent[0]?.time : withdrawalHistory?.recentTruncatedThrough;
-  const withdrawnIds = summary?.version === 3 ? summary.withdrawnIds
+  const filtered = summary?.version === 3 || summary?.version === 4;
+  const withdrawnIds = filtered ? summary.withdrawnIds
     : rememberIds(undefined, withdrawals.flatMap(entry => "id" in entry ? [entry.id] : []));
   return {
-    version: 3,
+    version: 4,
+    generation: activeGeneration(summary),
     through,
     baseline: summary?.baseline.filter(entry => utcDay(through) - utcDay(entry.time) < BASELINE_DAYS) ?? [],
     recent: summary?.recent.filter(entry => through - entry.time <= RECENT_DAYS * DAY) ?? [],
     withdrawals: withdrawals.filter(withdrawal =>
       "id" in withdrawal ? utcDay(through) - utcDay(withdrawal.at) < BASELINE_DAYS : withdrawal.at === through),
     ...(withdrawnIds !== undefined ? { withdrawnIds } : {}),
-    ...(summary?.version === 3 && summary.anonymousWithdrawalOverflow && summary.through === through
+    ...(filtered && summary.anonymousWithdrawalOverflow && summary.through === through
       ? { anonymousWithdrawalOverflow: true } : {}),
     ...(truncated !== undefined && through - truncated <= DAY ? { recentTruncatedThrough: truncated } : {}),
   };
@@ -34,11 +47,12 @@ export function currentHistory(summary: Summary | undefined, time: number): Curr
 
 export function isWithdrawn(summary: Summary | undefined, event: PreparedEvent): boolean {
   return summary !== undefined && summary.version !== 1
+    && (event.generation ?? 0) === activeGeneration(summary)
     && summary.withdrawals.some(withdrawal => matchesWithdrawal(withdrawal, event));
 }
 
 export function possiblyWithdrawn(summary: Summary | undefined, event: PreparedEvent): boolean {
-  if (summary?.version !== 3) return false;
+  if (summary?.version !== 3 && summary?.version !== 4) return false;
   return event.id === undefined
     ? summary.anonymousWithdrawalOverflow === true && event.time === summary.through
     : mayContainId(summary.withdrawnIds, event.id);
@@ -48,7 +62,11 @@ export function isRepeated(summary: Summary | undefined, event: PreparedEvent): 
   if (summary === undefined || event.outcome === "disputed") return false;
   if (isWithdrawn(summary, event) || possiblyWithdrawn(summary, event)) return true;
   if (event.id === undefined) return false;
-  return summary.recent.some(entry => entry.id === event.id) || summary.baseline.some(entry => entry.id === event.id);
+  return summary.recent.some(matches) || summary.baseline.some(matches);
+
+  function matches(entry: HistoryEntry): boolean {
+    return entry.id === event.id && (entry.generation ?? 0) === (event.generation ?? 0);
+  }
 }
 
 export function withdraw(summary: CurrentSummary, disputed: PreparedEvent): CurrentSummary {
@@ -58,7 +76,8 @@ export function withdraw(summary: CurrentSummary, disputed: PreparedEvent): Curr
   let anonymousWithdrawalOverflow = summary.anonymousWithdrawalOverflow;
   let withdrawnIds = summary.withdrawnIds;
   // Older ID-less copies already fail chronology. A future ID-less event has no retained copy.
-  if ((id !== undefined || event.time === summary.through) && !isWithdrawn(summary, disputed)) {
+  if ((event.generation ?? 0) === summary.generation
+      && (id !== undefined || event.time === summary.through) && !isWithdrawn(summary, disputed)) {
     const evicted = withdrawals.length === WITHDRAWAL_LIMIT ? withdrawals[0] : undefined;
     if (evicted !== undefined && "event" in evicted) anonymousWithdrawalOverflow = true;
     if (id !== undefined) withdrawnIds = rememberIds(withdrawnIds, [id]);
@@ -66,12 +85,16 @@ export function withdraw(summary: CurrentSummary, disputed: PreparedEvent): Curr
   }
   return {
     ...summary,
-    baseline: summary.baseline.filter(entry => !matchesWithdrawal(withdrawal, entry)),
-    recent: summary.recent.filter(entry => !matchesWithdrawal(withdrawal, entry)),
+    baseline: summary.baseline.filter(keep),
+    recent: summary.recent.filter(keep),
     withdrawals,
     ...(withdrawnIds !== undefined ? { withdrawnIds } : {}),
     ...(anonymousWithdrawalOverflow ? { anonymousWithdrawalOverflow } : {}),
   };
+
+  function keep(entry: HistoryEntry): boolean {
+    return (entry.generation ?? 0) !== (event.generation ?? 0) || !matchesWithdrawal(withdrawal, entry);
+  }
 }
 
 export function learn(summary: CurrentSummary, event: PreparedEvent): CurrentSummary {

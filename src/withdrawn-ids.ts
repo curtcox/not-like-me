@@ -1,5 +1,5 @@
 export const WITHDRAWN_ID_WORDS = 512;
-const BIT_COUNT = 32 * WITHDRAWN_ID_WORDS;
+export const WITHDRAWN_ID_BITS = 32 * WITHDRAWN_ID_WORDS;
 
 // Double hashing yields four positions with an odd stride across the bit set.
 function positions(id: string): readonly number[] {
@@ -12,7 +12,18 @@ function positions(id: string): readonly number[] {
   }
   const start = first ^ (first >>> 16);
   const stride = (second ^ (second >>> 16)) | 1;
-  return [0, 1, 2, 3].map(index => (start + index * stride) & (BIT_COUNT - 1));
+  return [0, 1, 2, 3].map(index => (start + index * stride) & (WITHDRAWN_ID_BITS - 1));
+}
+
+export function countSetBits(words: readonly number[] | undefined): number {
+  let count = 0;
+  for (let word of words ?? []) {
+    while (word !== 0) {
+      word &= word - 1;
+      count++;
+    }
+  }
+  return count;
 }
 
 export function mayContainId(words: readonly number[] | undefined, id: string): boolean {

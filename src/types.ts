@@ -14,6 +14,8 @@ export interface Event {
   readonly tags?: readonly string[];
   /** Stable caller-assigned identifier. Reuse it for retries of the same event. */
   readonly id?: string;
+  /** Generation assigned when the attempt originates. Omit for generation zero. */
+  readonly generation?: number;
 }
 
 export interface HistoryEntry {
@@ -22,6 +24,7 @@ export interface HistoryEntry {
   readonly deviceId?: string;
   readonly place?: string;
   readonly id?: string;
+  readonly generation?: number;
   readonly time: number;
   readonly hour: number;
   /** Local weekday with Sunday at index 0. */
@@ -53,16 +56,33 @@ export interface PreviousSummary extends WithdrawalHistory {
   readonly version: 2;
 }
 
-export interface CurrentSummary extends WithdrawalHistory {
-  readonly version: 3;
+interface FilteredWithdrawalHistory extends WithdrawalHistory {
   /** Fixed-size membership filter for withdrawn IDs. */
   readonly withdrawnIds?: readonly number[];
   /** Capacity evicted an ID-less withdrawal at the current watermark. */
   readonly anonymousWithdrawalOverflow?: true;
 }
 
+export interface FilteredSummary extends FilteredWithdrawalHistory {
+  readonly version: 3;
+}
+
+export interface CurrentSummary extends FilteredWithdrawalHistory {
+  readonly version: 4;
+  readonly generation: number;
+}
+
 /** Versioned JSON data owned by the caller. Pass it back without editing its fields. */
-export type Summary = LegacySummary | PreviousSummary | CurrentSummary;
+export type Summary = LegacySummary | PreviousSummary | FilteredSummary | CurrentSummary;
+
+export interface WithdrawalFilterStatus {
+  readonly generation: number;
+  readonly bitsSet: number;
+  readonly bitCount: number;
+  readonly saturated: boolean;
+}
+
+export type ReplayEntry = Event | { readonly type: "rotate_withdrawal_generation" };
 
 export type WeightedReasonCode =
   | "first_action"

@@ -15,7 +15,7 @@ export function score(
   history: CurrentSummary,
   policy: ResolvedPolicy,
   extraSignals: readonly ExtraSignal[],
-  possibleDispute = false,
+  suppression?: "possible_disputed_event" | "retired_event_generation",
 ): Assessment {
   const reasons: Reason[] = [];
   const baselineDays = new Set(history.baseline.map(entry => utcDay(entry.time))).size;
@@ -24,8 +24,10 @@ export function score(
   }
   if (event.outcome === "disputed") {
     reasons.push({ code: "disputed_event", text: "This event is disputed.", weight: 0 });
-  } else if (possibleDispute) {
+  } else if (suppression === "possible_disputed_event") {
     reasons.push({ code: "possible_disputed_event", text: "This event may match an earlier withdrawal.", weight: 0 });
+  } else if (suppression === "retired_event_generation") {
+    reasons.push({ code: "retired_event_generation", text: "This event belongs to a retired generation.", weight: 0 });
   }
   if (reasons.length > 0) return { level: "unusual", reasons };
 

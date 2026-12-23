@@ -19,3 +19,10 @@
 - [x] Reproduce stale retries after withdrawal expiry and eviction ^withdrawal-repro
 - [x] Keep stale retries out of the baseline after exact records are dropped ^withdrawal-fix after:withdrawal-repro
 - [x] Verify locally and push the fix to main ^withdrawal-delivery after:withdrawal-fix
+
+## Withdrawal filter saturation
+
+- [x] Confirm that a saturated filter blocks legitimate ID-bearing events ^saturation-review
+- [x] Add generation rotation and reject retired retries ^saturation-fix after:saturation-review
+- [x] Test recovery, replay, and legacy migration ^saturation-tests after:saturation-fix
+- [x] Verify locally and push the fix to main ^saturation-delivery after:saturation-tests
