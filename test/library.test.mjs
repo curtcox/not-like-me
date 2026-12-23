@@ -1,0 +1,280 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { assess, removeDisputed, replay, summarize } from "not-like-me";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const START = Date.parse("2026-01-05T23:30:00Z");
+const ACTION = "example:report:view";
+const DELETE = "example:report:delete";
+
+function event(time, overrides = {}) {
+  return {
+    action: ACTION,
+    target: "report-amber",
+    time,
+    timeZone: "UTC",
+    deviceId: "device-fern",
+    place: "region-violet",
+    outcome: "accepted",
+    ...overrides,
+  };
+}
+
+function learn(events, initial) {
+  return events.reduce(summarize, initial);
+}
+
+function regularHistory() {
+  return learn(Array.from({ length: 5 }, (_, day) => event(START + day * DAY)));
+}
+
+function codes(result) {
+  return result.reasons.map(reason => reason.code);
+}
+
+test("cold history is unusual even with refusals or a high external score", () => {
+  const candidate = event(START + 3 * DAY);
+  const score = [{ code: "extra:model", text: "High model score.", weight: 100 }];
+  const expected = {
+    level: "unusual",
+    reasons: [{ code: "not_enough_history", text: "not enough history", weight: 0 }],
+  };
+  assert.deepEqual(assess(candidate, undefined, {}, score), expected);
+  const summary = learn([
+    event(START, { outcome: "refused" }),
+    event(START + DAY, { outcome: "refused" }),
+    event(START + 2 * DAY),
+  ]);
+  assert.deepEqual(assess(candidate, summary, {}, score), expected);
+});
+
+test("familiar activity is ordinary and optional fields do not produce novelty", () => {
+  const summary = regularHistory();
+  const candidate = event(START + 7 * DAY, { target: undefined, deviceId: undefined, place: undefined });
+  assert.deepEqual(assess(candidate, summary, {}), { level: "ordinary", reasons: [] });
+});
+
+test("novelty includes fields and combinations, and policy can tune rare actions", () => {
+  const summary = regularHistory();
+  const candidate = event(START + 7 * DAY, {
+    action: DELETE, target: "report-ochre", deviceId: "device-lilac", place: "region-teal",
+  });
+  const result = assess(candidate, summary, { actions: { [DELETE]: { sensitive: true } } });
+  assert.equal(result.level, "alarming");
+  for (const code of [
+    "first_action", "first_target", "first_device", "first_place", "first_action_target",
+    "first_action_device", "first_action_place", "first_device_place", "new_device_sensitive_action",
+  ]) assert.ok(codes(result).includes(code), code);
+
+  const rareOnKnownDevice = event(START + 7 * DAY, { action: DELETE });
+  assert.equal(assess(rareOnKnownDevice, summary, {}).level, "unusual");
+  assert.deepEqual(assess(rareOnKnownDevice, summary, {
+    actions: {
+      [DELETE]: {
+        weights: { first_action: 0, first_action_target: 0, first_action_device: 0, first_action_place: 0 },
+      },
+    },
+  }), { level: "ordinary", reasons: [] });
+});
+
+test("local hours wrap at midnight and local weekdays are scored independently", () => {
+  const summary = regularHistory();
+  const saturdayMidnight = event(Date.parse("2026-01-10T00:15:00Z"));
+  assert.deepEqual(codes(assess(saturdayMidnight, summary, {})), ["unusual_weekday"]);
+  const weekdayAfternoon = event(Date.parse("2026-01-12T14:00:00Z"));
+  assert.deepEqual(codes(assess(weekdayAfternoon, summary, {})), ["unusual_hour"]);
+});
+
+test("spring DST jumps in local time while a four-minute elapsed interval still counts as a burst", () => {
+  const before = event(Date.parse("2026-03-08T06:58:00Z"), { timeZone: "America/New_York" });
+  const after = event(Date.parse("2026-03-08T07:02:00Z"), { timeZone: "America/New_York" });
+  const summary = summarize(undefined, before);
+  assert.equal(summary.baseline[0].hour, 1);
+  assert.equal(summarize(summary, after).recent.at(-1).hour, 3);
+  const result = assess(after, summary, { minHistoryDays: 1, burstLimit: 2, minTimeSamples: 1, hourTolerance: 2 });
+  assert.deepEqual(codes(result), ["burst"]);
+});
+
+test("fall DST repeats a local hour without creating rate or burst evidence", () => {
+  const before = event(Date.parse("2026-11-01T05:01:00Z"), { timeZone: "America/New_York" });
+  const after = event(Date.parse("2026-11-01T06:02:00Z"), { timeZone: "America/New_York" });
+  const summary = summarize(undefined, before);
+  assert.equal(summary.baseline[0].hour, 1);
+  assert.equal(summarize(summary, after).recent.at(-1).hour, 1);
+  const result = assess(after, summary, { minHistoryDays: 1, rateLimit: 2, burstLimit: 2, minTimeSamples: 1 });
+  assert.deepEqual(codes(result), []);
+});
+
+test("rate, burst, recent refusals, and gaps use elapsed time and accepted-use history", () => {
+  const prior = regularHistory();
+  const time = START + 39 * DAY;
+  const candidate = event(time);
+  const summary = learn([
+    event(time - 40 * MINUTE, { outcome: "refused" }),
+    event(time - 10 * MINUTE, { outcome: "refused" }),
+    event(time - 4 * MINUTE, { outcome: "refused" }),
+  ], prior);
+  const result = assess(candidate, summary, { rateLimit: 4, burstLimit: 2 });
+  for (const code of ["unusual_rate", "burst", "recent_refusals", "long_gap"]) {
+    assert.ok(codes(result).includes(code), code);
+  }
+  assert.equal(result.level, "alarming");
+});
+
+test("a new device still raises scrutiny after its first accepted use", () => {
+  const time = START + 12 * DAY;
+  const fresh = event(time, { deviceId: "device-tulip" });
+  const summary = summarize(regularHistory(), fresh);
+  const policy = { actions: { [DELETE]: { sensitive: true } } };
+  const candidate = event(time + HOUR, { action: DELETE, deviceId: fresh.deviceId });
+  const immediate = codes(assess(candidate, summary, policy));
+  assert.ok(immediate.includes("new_device_sensitive_action"));
+  assert.ok(!immediate.includes("first_device"));
+  assert.ok(!codes(assess({ ...candidate, time: time + 8 * DAY }, summary, policy))
+    .includes("new_device_sensitive_action"));
+});
+
+test("refused and disputed events cannot make a new device or hour familiar", () => {
+  const initial = regularHistory();
+  const time = START + 8 * DAY + 7 * HOUR;
+  const unfamiliar = { deviceId: "device-daisy", target: "report-copper" };
+  const summary = learn([
+    event(time, { ...unfamiliar, outcome: "refused" }),
+    event(time + MINUTE, { ...unfamiliar, outcome: "refused" }),
+    event(time + 2 * MINUTE, { ...unfamiliar, outcome: "disputed" }),
+  ], initial);
+  assert.deepEqual(summary.baseline, initial.baseline);
+  const result = codes(assess(event(time + 3 * MINUTE, unfamiliar), summary, {}));
+  for (const code of ["first_device", "first_target", "unusual_hour", "recent_refusals"]) {
+    assert.ok(result.includes(code), code);
+  }
+});
+
+test("an accepted burst spanning midnight adds one action sample and cannot fill the baseline", () => {
+  const initial = regularHistory();
+  const time = Date.parse("2026-01-12T23:59:00Z");
+  const burst = Array.from({ length: 200 }, (_, step) => event(time + step * 1_000));
+  const summary = learn(burst, initial);
+  assert.equal(summary.baseline.length, initial.baseline.length + 1);
+  assert.deepEqual(summary.baseline.slice(0, -1), initial.baseline);
+  assert.equal(summary.recent.length, 128);
+  assert.equal(assess(event(time + 201_000), summary, {}).level, "unusual");
+  assert.ok(codes(assess(event(time + 201_000), summary, {})).includes("burst"));
+});
+
+test("bounded summaries enforce the daily cap and expire history at assessment time", () => {
+  const events = Array.from({ length: 20 }, (_, index) => event(START, { action: `example:action:${index}` }));
+  const summary = learn(events);
+  assert.equal(summary.baseline.length, 16);
+  assert.equal(summary.recent.length, 20);
+  const future = event(START + 60 * DAY);
+  assert.deepEqual(codes(assess(future, summary, { minHistoryDays: 1 })), ["not_enough_history"]);
+  const updated = summarize(summary, future);
+  assert.equal(updated.baseline.length, 1);
+  assert.equal(updated.recent.length, 1);
+});
+
+test("withdrawal removes evidence from both stores without retaining tags or mutating inputs", () => {
+  const time = START + 7 * DAY;
+  const initial = regularHistory();
+  const disputed = Object.freeze(event(time, { id: "event-ivy", deviceId: "device-ivy", tags: Object.freeze(["fixture"]) }));
+  const summary = summarize(initial, disputed);
+  assert.equal(summary.baseline.at(-1).tags, undefined);
+  for (const entry of [...summary.baseline, ...summary.recent]) Object.freeze(entry);
+  Object.freeze(summary.baseline);
+  Object.freeze(summary.recent);
+  Object.freeze(summary);
+  const later = event(time + HOUR, { deviceId: disputed.deviceId });
+  assert.ok(!codes(assess(later, summary, {})).includes("first_device"));
+  const withdrawn = removeDisputed(summary, { ...disputed, outcome: "disputed" });
+  assert.equal(withdrawn.through, summary.through);
+  assert.ok(withdrawn.baseline.every(entry => entry.id !== disputed.id));
+  assert.ok(withdrawn.recent.every(entry => entry.id !== disputed.id));
+  assert.ok(codes(assess(later, withdrawn, {})).includes("first_device"));
+  assert.equal(summary.baseline.at(-1).id, disputed.id);
+  assert.deepEqual(removeDisputed(withdrawn, disputed), withdrawn);
+  assert.deepEqual(summarize(summary, { ...disputed, outcome: "disputed" }), withdrawn);
+
+  const unnamed = event(time + HOUR, { deviceId: "device-moss" });
+  const withoutId = summarize(withdrawn, unnamed);
+  assert.ok(removeDisputed(withoutId, unnamed).recent.every(entry => entry.deviceId !== unnamed.deviceId));
+});
+
+test("invalid events, policies, signals, chronology, and corrupt summaries throw", () => {
+  const summary = regularHistory();
+  const candidate = event(START + 7 * DAY);
+  for (const bad of [
+    { ...candidate, time: NaN }, { ...candidate, timeZone: "Moon/Crater" }, { ...candidate, timeZone: "+00:00" },
+    { ...candidate, target: "free text" }, { ...candidate, place: "1.0,2.0" },
+    { ...candidate, tags: [undefined] }, { ...candidate, outcome: "unknown" }, { ...candidate, coordinates: [] },
+  ]) assert.throws(() => summarize(summary, bad));
+  assert.throws(() => assess(event(START), summary, {}), /chronology/);
+  assert.throws(() => replay([candidate, event(START)], {}), /chronology/);
+  for (const bad of [
+    null, { minHistoryDays: 0 }, { unusualThreshold: 10 }, { burstLimit: NaN },
+    { weights: { first_action: -1 } }, { actions: { [ACTION]: { gapDays: null } } },
+  ]) assert.throws(() => assess(candidate, summary, bad));
+  for (const weight of [-1, NaN, Infinity]) {
+    assert.throws(() => assess(candidate, summary, {}, [{ code: "extra:test", text: "Test signal.", weight }]));
+  }
+  for (const bad of [
+    null, { ...summary, version: 2 }, { ...summary, through: NaN }, { ...summary, recent: Array(129).fill(summary.recent[0]) },
+    { ...summary, baseline: [{ ...summary.baseline[0], outcome: "refused" }] },
+    { ...summary, baseline: [summary.baseline[0], summary.baseline[0]] },
+    { ...summary, recent: [{ ...summary.recent[0], hour: 24 }] },
+  ]) assert.throws(() => assess(candidate, bad, {}));
+  assert.deepEqual(assess(candidate, JSON.parse(JSON.stringify(summary)), {}), assess(candidate, summary, {}));
+});
+
+test("replay assesses before learning, counts reasons, and skips dispute markers", () => {
+  const first = event(START, { id: "event-seed" });
+  const stream = [
+    first,
+    event(START + DAY),
+    event(START + DAY, { id: first.id, outcome: "disputed" }),
+    event(START + 2 * DAY),
+  ];
+  assert.deepEqual(replay(stream, { minHistoryDays: 2 }), {
+    levels: { ordinary: 0, unusual: 3, alarming: 0 },
+    reasons: { not_enough_history: 3 },
+  });
+  assert.deepEqual(replay(stream, { minHistoryDays: 1 }), {
+    levels: { ordinary: 2, unusual: 1, alarming: 0 },
+    reasons: { not_enough_history: 1 },
+  });
+});
+
+test("property: adding valid signals never lowers the level or removes an existing reason", () => {
+  const warm = regularHistory();
+  const levels = ["ordinary", "unusual", "alarming"];
+  let state = 0x9950b071;
+  function draw(limit) {
+    state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+    return (state >>> 8) % limit;
+  }
+  let raised = 0;
+  for (let run = 0; run < 250; run++) {
+    const summary = draw(5) === 0 ? undefined : warm;
+    const candidate = event(warm.through + draw(8 * 24) * HOUR, {
+      action: draw(3) ? ACTION : DELETE,
+      target: draw(2) ? "report-amber" : "report-bronze",
+      deviceId: draw(2) ? "device-fern" : "device-spruce",
+    });
+    const unusualThreshold = 1 + draw(15);
+    const policy = {
+      unusualThreshold,
+      alarmingThreshold: unusualThreshold + 1 + draw(20),
+      actions: { [DELETE]: { sensitive: Boolean(draw(2)) } },
+    };
+    const signal = index => ({ code: `extra:fixture:${index}`, text: "Synthetic evidence.", weight: draw(30) / 4 });
+    const original = Array.from({ length: draw(4) }, (_, index) => signal(index));
+    const before = assess(candidate, summary, policy, original);
+    const after = assess(candidate, summary, policy, [...original, signal(original.length)]);
+    assert.ok(levels.indexOf(after.level) >= levels.indexOf(before.level));
+    assert.deepEqual(after.reasons.slice(0, before.reasons.length), before.reasons);
+    if (after.level !== before.level) raised++;
+  }
+  assert.ok(raised > 0, "generated cases should include actual increases");
+});

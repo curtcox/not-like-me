@@ -1,1 +1,101 @@
 # not-like-me
+
+Compare a proposed action with a user's recent behaviour and get an advisory level with weighted reasons. Use the result only to add verification. The library never grants access or approves an action. Keep the application's authorization and existing verification in place at every level, including `ordinary`.
+
+The TypeScript library ships as ES modules for Node, Cloudflare Workers, and modern browsers. It has zero runtime dependencies. All time comes from the caller. The library retains no state, reads no clock, and makes no network calls.
+
+## Use it
+
+Clone the repository, run `npm ci` and `npm run build`, then depend on the checkout with a local file dependency or import the compiled modules. Browser code without a bundler can import `dist/index.js` over HTTP alongside the other emitted modules. The package is private to prevent accidental npm publication.
+
+```ts
+import { assess, summarize } from "not-like-me";
+import type { Event, Level, Policy } from "not-like-me";
+
+const earlier: Event = {
+  action: "example:report:view",
+  target: "report-amber",
+  id: "event-violet",
+  time: Date.parse("2026-01-05T15:30:00Z"),
+  timeZone: "America/New_York",
+  deviceId: "device-fern",
+  place: "region-indigo",
+  outcome: "accepted",
+};
+const summary = summarize(undefined, earlier);
+
+const attempt: Event = {
+  ...earlier,
+  action: "example:report:delete",
+  id: "event-lilac",
+  time: Date.parse("2026-01-06T15:30:00Z"),
+};
+const policy: Policy = {
+  actions: {
+    "example:report:delete": {
+      sensitive: true,
+      weights: { first_action_target: 0 },
+    },
+  },
+};
+
+let level: Level;
+try {
+  const result = assess(attempt, summary, policy);
+  level = result.level;
+  // result.reasons contains { code, text, weight } entries.
+} catch {
+  level = "unusual";
+}
+// Add the application's verification for level alongside its existing checks.
+```
+
+Assess before recording the attempt. The candidate's accepted or refused outcome has no effect on its score. Once the actual outcome is known, use `summarize(summary, { ...attempt, outcome })` and persist the returned summary. Keep one summary per user and serialize updates for that user. A fresh user starts with `undefined`. Pass events in ascending timestamp order, and use input order for equal timestamps.
+
+## Public API
+
+| Function | Result |
+| --- | --- |
+| `summarize(summary, event)` | A new, bounded, versioned summary for the caller to store. |
+| `assess(event, summary, policy, extraSignals?)` | `{ level, reasons }`, with level `ordinary`, `unusual`, or `alarming`. A disputed candidate is always `unusual`. |
+| `removeDisputed(summary, event)` | A new summary with matching evidence withdrawn. Supports older disputed events without moving the timestamp watermark. |
+| `replay(events, policy)` | `{ levels, reasons }` counting each level and reason code. Scores each attempt against its prior history. |
+
+Use `{}` for the default policy. Events require `action`, `time` (integer Unix milliseconds), `timeZone` (IANA name such as `UTC`), and `outcome` (`accepted`, `refused`, or `disputed`). Optional fields are `target`, `deviceId`, `place` (a coarse region label), `id`, and up to 32 `tags`. Categorical fields are case-sensitive tokens of 1–128 ASCII letters, digits, or characters from `:_./=+-`. Use opaque or caller-hashed identifiers for private values. Coordinates and free text have no fields in the summary. Tags and raw zone names are discarded.
+
+**Bad input or a corrupt summary throws. Callers must treat an error as `unusual` and add that level's verification.** Store the summary as JSON and pass it back without editing it.
+
+Give events unique IDs within each user's history for precise withdrawal. With an ID, withdrawal removes all matching IDs. Without one, it removes every retained ID-less row matching the timestamp, action, target, device, place, and derived local hour and weekday. A chronological `disputed` event also triggers withdrawal through `summarize`. Keep the withdrawn record marked as disputed in the source history so it cannot be submitted again as accepted. Rebuild from corrected events in order if you need to recover evidence the bounded summary skipped or evicted.
+
+Use `replay` to tune expectations before enforcement. Refused attempts are evaluated and recorded as risk evidence. Dispute markers update the summary without incrementing counts. Withdrawal affects subsequent assessments, so a later marker leaves earlier tally entries intact. For a replay that excludes affected attempts from the outset, pass the corrected history.
+
+## Scoring and policy
+
+The baseline holds the most recent 60 UTC dates, up to 16 accepted samples per date and one sample per action in any rolling 24 hours. The recent ledger holds the latest 128 attempts within seven elapsed days. A refusal can contribute to risk signals but cannot teach the baseline. Cold history stays `unusual` with the reason `not enough history`, even with extra signals.
+
+The rules look for first appearances of an action, target, device, or place and of action–target, action–device, action–place, and device–place pairs. “First” means absent from the retained baseline. Hour comparisons wrap at midnight and weekday comparisons use the event's local calendar. Local buckets use the host's IANA time-zone data. Rate, burst, and gap checks use elapsed time, including across daylight-saving transitions.
+
+| Policy field | Default |
+| --- | --- |
+| `minHistoryDays` | 5 UTC dates with accepted baseline samples |
+| `unusualThreshold`, `alarmingThreshold` | 3 and 10, compared inclusively against the sum of reason weights |
+| `minTimeSamples`, `hourTolerance`, `minTimeShare` | At least 4 samples of this action before testing local time. A share below 10% within one hour on the circular clock or on the same weekday triggers the corresponding reason. |
+| `rateLimit`, `burstLimit` | At least 8 attempts of the same action in one hour or 4 in five minutes, counting the candidate |
+| `gapDays` | More than 30 elapsed days from the latest retained accepted use of the same action |
+| `refusalLimit` | At least 2 refusals across actions in the previous 24 hours |
+| `sensitive` | False. If enabled, add scrutiny when a supplied device has no accepted baseline sample older than 7 elapsed days. |
+| `weights` | Override individual reason weights by code. A zero weight disables the rule. |
+
+Use `policy.actions[action]` to override scoring fields or individual weights for a specific action. The history minimum and level thresholds apply to all actions. An infrequent action can warrant its own expectations without being alarming every time.
+
+Callers can pass up to 64 extra signals with unique `extra:`-prefixed codes, descriptive text, and nonnegative weights up to 10,000. For example, a caller can map a model's score to an `extra:model` weight. With sufficient history, these signals can only increase the score. The core uses counts, rules, and sample proportions.
+
+## Threat model
+
+An attacker who imitates established behaviour may receive an `ordinary` result. Coercion during normal hours may also look ordinary. The library sees the event attributes the app supplies. It cannot verify device ownership, establish the authenticity of an identifier or coarse place, or determine who is acting. Use app-controlled timestamps, outcomes, and per-user summary storage. Structural validation detects malformed summaries. A plausible forged summary requires protection at the storage boundary.
+
+Sampling limits how much a burst can teach, and rejected or withdrawn evidence stays out of the baseline. Sustained accepted activity can still train the baseline. A flood can crowd out older recent attempts or exhaust that day's sample slots. Bounded retention also means legitimate patterns can be forgotten, and a long gap can leave so little history that only the cold-start rule fires.
+
+## Development
+
+Run `npm ci` and `npm test`. The suite includes generated monotonicity checks and made-up examples. See the [design](docs/design.md), [Tasklines checklist](TASKS.md), and [MIT license](LICENSE).
