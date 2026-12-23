@@ -4,6 +4,19 @@ Compare a proposed action with a user's recent behaviour and get an advisory lev
 
 The TypeScript library ships as ES modules for Node, Cloudflare Workers, and modern browsers. It has zero runtime dependencies. All time comes from the caller. The library retains no state, reads no clock, and makes no network calls.
 
+**[Open the interactive guide and playground](https://curtcox.github.io/not-like-me/)** to assess fictional actions, edit the history and policy, and replay the results. Save a draft in your browser or transfer the complete scenario with a share link or JSON file. The demo uses [Fragment Kit](https://github.com/curtcox/Tools-for-pages-with-state-in-URL-fragments) for scenario storage and transfer. Use made-up data in anything you share.
+
+## At a glance
+
+| Question | Answer |
+| --- | --- |
+| **Who?** | Developers who have per-user action history and an existing verification flow. |
+| **What?** | An advisory assessment of `ordinary`, `unusual`, or `alarming` with weighted reasons. Use it to add verification only. |
+| **When?** | Assess before proceeding with a sensitive action such as `example:report:delete`. Replay historical attempts before enabling a policy. |
+| **Where?** | In Node, Cloudflare Workers, or a modern browser. Your app owns the per-user summaries and supplies timestamps and time zones. |
+| **Why?** | An unusual device, hour, or burst can warrant more verification even when the app's existing authorization rules allow the action. |
+| **How?** | Assess the proposal, add verification for its level, then record the outcome. Confirm genuinely new accepted attempts with evidence from your independent operation journal to build the baseline. Treat errors and cold starts as `unusual`. |
+
 ## Use it
 
 Clone the repository, run `npm ci` and `npm run build`, then depend on the checkout with a local file dependency or import the compiled modules. Browser code without a bundler can import `dist/index.js` over HTTP alongside the other emitted modules. The package is private to prevent accidental npm publication.
@@ -152,4 +165,11 @@ A flood can crowd out older recent attempts. When attempts are evicted, the libr
 
 ## Development
 
-Run `npm ci` and `npm test`. The suite includes generated monotonicity checks and made-up examples. See the [design](docs/design.md), [Tasklines checklist](TASKS.md), and [MIT license](LICENSE).
+Run `npm ci` and `npm test`. The suite checks scrutiny rules and Fragment Kit scenario round trips with made-up data. Preview the same build that deploys to GitHub Pages with the following commands, then open [the local playground](http://localhost:4173/).
+
+```sh
+npm run build:site
+python3 -m http.server 4173 --directory site-dist
+```
+
+See the [design](docs/design.md), [Tasklines checklist](TASKS.md), and [MIT license](LICENSE).

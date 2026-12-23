@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Explore explainable action scrutiny with a browser demo and integration guide for the not-like-me TypeScript library.">
+  <meta name="theme-color" content="#f8f7f3">
+  <title>not-like-me · Action scrutiny playground</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./demo.mjs"></script>
+</head>
+<body>
+  <a class="skip" href="#playground">Skip to playground</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>not-like-me</a>
+      <nav aria-label="Main navigation">
+        <a href="#playground">Playground</a>
+        <a href="#guide">Guide</a>
+        <a href="#api">API</a>
+      </nav>
+      <a class="repo-link" href="https://github.com/curtcox/not-like-me">GitHub <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <main id="top" tabindex="-1">
+    <section class="container hero" aria-labelledby="hero-title">
+      <div>
+        <p class="eyebrow">TypeScript library</p>
+        <h1 id="hero-title">How unusual is<br class="hero-break"> this action?</h1>
+        <p class="lead">Compare a proposed action with a user’s recent behaviour. Get an explainable recommendation for when to add verification.</p>
+        <div class="hero-links">
+          <a class="button primary" href="#playground">Try the playground <span aria-hidden="true">↓</span></a>
+          <a class="button quiet" href="#guide">Read the guide</a>
+        </div>
+      </div>
+      <aside class="level-card" aria-labelledby="levels-title">
+        <h2 id="levels-title">Scrutiny levels</h2>
+        <dl>
+          <div><dt><span class="level-dot ordinary"></span>Ordinary</dt><dd>Keep existing checks</dd></div>
+          <div><dt><span class="level-dot unusual"></span>Unusual</dt><dd>Add verification</dd></div>
+          <div><dt><span class="level-dot alarming"></span>Alarming</dt><dd>Add stronger verification</dd></div>
+        </dl>
+        <p>The result never grants access.</p>
+      </aside>
+    </section>
+
+    <section class="container playground" id="playground" tabindex="-1" aria-labelledby="lab-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="lab-title">Action playground</h2>
+          <p>Choose a fictional scenario, change its inputs, and see which reasons fire.</p>
+        </div>
+        <a href="#sharing" class="text-link">Save &amp; transfer <span aria-hidden="true">↓</span></a>
+      </div>
+      <div id="presets" class="presets" role="group" aria-label="Sample scenarios"></div>
+      <div class="workspace">
+        <div class="controls">
+          <h3>Proposed action</h3>
+          <form id="candidate">
+            <label class="wide">Action<input name="action" required maxlength="128" spellcheck="false"></label>
+            <label>Target<input name="target" maxlength="128" spellcheck="false"></label>
+            <label>Device ID<input name="deviceId" maxlength="128" spellcheck="false"></label>
+            <label>Coarse place<input name="place" maxlength="128" spellcheck="false"></label>
+            <label>Time zone<input name="timeZone" required maxlength="128" spellcheck="false"></label>
+            <label class="timestamp">Timestamp (ISO 8601)<input name="time" required spellcheck="false"></label>
+            <label>Outcome<select name="outcome"><option value="accepted">Accepted</option><option value="refused">Refused</option><option value="disputed">Disputed</option></select></label>
+            <button class="button primary wide evaluate" type="submit">Assess action <span aria-hidden="true">→</span></button>
+          </form>
+        </div>
+        <section class="result" aria-labelledby="result-title">
+          <div class="result-top">
+            <h3 id="result-title">Assessment</h3>
+            <span id="result-count" class="result-count"></span>
+          </div>
+          <div id="assessment" aria-live="polite" aria-atomic="true">Loading the playground…</div>
+          <div class="stats" aria-label="Retained history">
+            <div><span id="samples">—</span>Baseline samples</div>
+            <div><span id="recent">—</span>Recent attempts</div>
+            <div><span id="history-days">—</span>Baseline dates</div>
+          </div>
+        </section>
+      </div>
+      <div id="input-error" class="error" role="alert" hidden></div>
+      <div class="editors">
+        <details>
+          <summary>Sample history <span id="history-count"></span></summary>
+          <p>Edit events, registrations, and journal confirmations in processing order.</p>
+          <label for="history">Replay entries (JSON)</label>
+          <textarea id="history" rows="13" spellcheck="false"></textarea>
+        </details>
+        <details>
+          <summary>Policy &amp; extra signals</summary>
+          <p>Use policy to tune expectations. Extra signals carry nonnegative weights.</p>
+          <label for="policy">Policy (JSON)</label>
+          <textarea id="policy" rows="7" spellcheck="false"></textarea>
+          <label for="signals">Extra signals (JSON)</label>
+          <textarea id="signals" rows="5" spellcheck="false"></textarea>
+        </details>
+        <details>
+          <summary>Replay report</summary>
+          <p>Past attempts are assessed before they are recorded. Control records update the history without counting as attempts.</p>
+          <div id="replay"></div>
+        </details>
+      </div>
+      <div id="sharing" class="sharing" tabindex="-1">
+        <div>
+          <h3>Save &amp; transfer</h3>
+          <p>Drafts stay in this browser. Links and JSON files include the scenario data, so use fictional inputs.</p>
+        </div>
+        <div class="share-buttons" role="group" aria-label="Scenario transfer">
+          <button type="button" id="copy-link" class="button primary">Copy scenario link</button>
+          <button type="button" id="save-draft" class="button">Save draft</button>
+          <button type="button" id="resume-draft" class="button">Resume draft</button>
+          <button type="button" id="download" class="button">Download JSON</button>
+          <button type="button" id="import-button" class="button">Import JSON</button>
+          <input id="import" type="file" accept=".json,application/json" hidden>
+        </div>
+        <p id="transfer-status" class="status" role="status"></p>
+        <label id="share-field" hidden>Scenario link<input id="share-url" type="url" readonly></label>
+      </div>
+    </section>
+
+    <section id="guide" tabindex="-1" class="guide">
+      <div class="container">
+        <div class="section-heading">
+          <div><h2>Integration guide</h2><p>When and how to add scrutiny in your application.</p></div>
+        </div>
+        <div class="guide-grid">
+          <section><h3>Who should use it?</h3><p>Application developers with per-user action history and an existing verification flow.</p></section>
+          <section><h3>What does it return?</h3><p><code>ordinary</code>, <code>unusual</code>, or <code>alarming</code>, plus reason codes, descriptions, and weights.</p></section>
+          <section><h3>When should you call it?</h3><p>Assess before an action such as <code>example:report:delete</code>. Use <code>replay</code> on historical records to tune a policy before enforcement.</p></section>
+          <section><h3>Where does it run?</h3><p>In Node, Cloudflare Workers, and modern browsers. Your application supplies the time and owns storage. The library has zero runtime dependencies.</p></section>
+          <section><h3>Why add scrutiny?</h3><p>A familiar account can attempt an unexpected action. Add verification when patterns warrant it and keep normal authorization in place at every level.</p></section>
+          <section><h3>How do you integrate it?</h3><p>Keep one summary per user and serialize updates. Assess the proposal, add any verification, and record the actual outcome. Learn from independently journaled original operations.</p></section>
+        </div>
+        <div class="guide-notes">
+          <section>
+            <h3>Use the result</h3>
+            <ul>
+              <li><code>ordinary</code> keeps the application’s existing checks.</li>
+              <li><code>unusual</code> can trigger a verification step. Cold history and input errors belong here.</li>
+              <li><code>alarming</code> can trigger stronger verification or manual review, according to your application policy.</li>
+            </ul>
+          </section>
+          <section>
+            <h3>Understand the limits</h3>
+            <p>An attacker who imitates normal behaviour or someone acting under coercion during normal hours can look ordinary. Protect summary storage and original operation records. The library relies on the evidence your application supplies.</p>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <section id="api" tabindex="-1" class="container api">
+      <div class="section-heading">
+        <div><h2>API workflow</h2><p>Assess before learning. Use the originating operation’s receipts for confirmation and disputes.</p></div>
+        <a class="text-link" href="https://github.com/curtcox/not-like-me#public-api">Full API on GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+      <div class="api-grid">
+        <dl>
+          <div><dt><code>assess(event, summary, policy)</code></dt><dd>Score a proposed action against prior history.</dd></div>
+          <div><dt><code>registerOperation(summary, original, requestSequence)</code></dt><dd>Bind request and operation sequences to a genuine first attempt.</dd></div>
+          <div><dt><code>summarize(summary, event)</code></dt><dd>Record the actual attempt for recent risk signals.</dd></div>
+          <div><dt><code>confirmOperation(summary, original, requestSequence, evidence)</code></dt><dd>Learn from an accepted first attempt that matches the original observation from an independent operation journal.</dd></div>
+          <div><dt><code>removeDisputed(summary, event)</code></dt><dd>Withdraw disputed evidence from both stores.</dd></div>
+          <div><dt><code>replay(entries, policy)</code></dt><dd>Count historical levels and reasons in processing order.</dd></div>
+        </dl>
+        <div class="example-code">
+          <div>Apply the assessment</div>
+          <pre><code><span class="code-kw">import</span> { assess } <span class="code-kw">from</span> <span class="code-string">"not-like-me"</span>;
+
+<span class="code-kw">let</span> level = <span class="code-string">"unusual"</span>;
+<span class="code-kw">try</span> {
+  level = assess(event, summary, policy).level;
+} <span class="code-kw">catch</span> {
+  <span class="code-comment">// Use the unusual level on input failure.</span>
+}
+<span class="code-comment">// Keep authorization and existing checks.</span>
+<span class="code-comment">// Add verification according to level.</span></code></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="container footer">
+    <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>not-like-me</a>
+    <p>Scenario transfer uses <a href="https://github.com/curtcox/Tools-for-pages-with-state-in-URL-fragments">Fragment Kit</a>.</p>
+    <a href="https://github.com/curtcox/not-like-me/blob/main/LICENSE">MIT license</a>
+  </footer>
+  <dialog id="draft-dialog" aria-labelledby="draft-title">
+    <h2 id="draft-title">Resume a draft</h2>
+    <label for="draft-list">Saved in this browser</label>
+    <select id="draft-list"></select>
+    <div class="dialog-actions">
+      <button id="restore-draft" type="button" class="button primary">Resume selected</button>
+      <form method="dialog"><button class="button">Cancel</button></form>
+    </div>
+  </dialog>
+</body>
+</html>

@@ -74,3 +74,10 @@
 - [x] Reproduce learning when the producer issues a fresh request sequence for a retry ^evidence-reproduction
 - [x] Require matching evidence from the original operation journal ^evidence-admission after:evidence-reproduction
 - [x] Verify regressions and push to main ^evidence-delivery after:evidence-admission
+
+## GitHub Pages guide and playground
+
+- [x] Find the published Fragment Kit release and verify Pages configuration ^playground-research
+- [x] Build the playground, guide, and scenario transfer ^playground-build after:playground-research
+- [x] Answer who, what, when, where, why, and how in the README and site ^playground-guide after:playground-build
+- [/] Test browser interactions and verify the Pages deployment ^playground-deploy after:playground-guide
