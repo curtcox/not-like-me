@@ -154,10 +154,13 @@ function renderWalkthrough(step, summary, result) {
   const baseline = summary?.baseline.length ?? 0;
   const recent = summary?.recent.length ?? 0;
   const evidence = byId("walkthrough-evidence");
-  evidence.hidden = step !== "blocked";
+  evidence.hidden = step !== "blocked" && step !== "journal-error";
   if (step === "blocked") {
     const { evidence: original } = current.history.at(-1);
     evidence.textContent = `Journal row ${original.sequence} was already covered by the journal watermark (${summary.evidenceThrough}).`;
+  } else if (step === "journal-error") {
+    const { evidence: mistaken } = current.history.at(-1);
+    evidence.textContent = `Journal row ${mistaken.sequence} matches receipt ${mistaken.event.attempt.id} and advances the journal watermark to ${summary.evidenceThrough}.`;
   }
   byId("walkthrough-state").textContent = `${baseline} baseline · ${recent} recent · ${titles[result.level]}`;
   byId("previous-step").disabled = index === 0;

@@ -124,8 +124,13 @@ export const walkthroughSteps = Object.freeze([
   },
   {
     id: "blocked", label: "Block learning", title: "Reject the retry’s confirmation",
-    text: "The original journal row is already consumed. Its receipt, timestamp, and device also belong to the original attempt. Confirmation leaves the baseline unchanged, so the proposed view from the new device still needs extra scrutiny. This depends on an independent journal that preserves the original observation.",
+    text: "The original journal row is already consumed. Its receipt, timestamp, and device also belong to the original attempt. Confirmation leaves the baseline unchanged, so the proposed view from the new device still needs extra scrutiny.",
     call: "summary = confirmOperation(summary, remintedOperation, newRequestSequence, originalEvidence)",
+  },
+  {
+    id: "journal-error", label: "Journal error", title: "See what happens when the journal treats the retry as new",
+    text: "The trusted journal mistakenly creates a fresh row that matches the reissued attempt. The library sees the same inputs it would get for a genuinely new operation, so it adds the retry to the baseline. The same proposed view now assesses as ordinary. The app must preserve the original journal row across retries and keep its existing verification in place.",
+    call: "summary = confirmOperation(summary, remintedOperation, newRequestSequence, mistakenEvidence)",
   },
 ]);
 
@@ -138,18 +143,22 @@ export function walkthroughScenario(step) {
   walkthroughDocument(step);
   const genuine = baseline();
   const reminted = makeEvent(6, MONDAY, { deviceId: "device-iris" });
-  const [registration, observation, confirmation] = confirmed(reminted);
-  const rejected = { ...confirmation, evidence: genuine[2].evidence };
+  const [registration, observation, mistakenConfirmation] = confirmed(reminted);
+  const rejected = { ...mistakenConfirmation, evidence: genuine[2].evidence };
+  const retryHistory = [...genuine, registration, observation];
   const historyByStep = {
     cold: [],
     observe: genuine.slice(0, 2),
     confirm: genuine.slice(0, 3),
     warm: genuine,
-    retry: [...genuine, registration, observation],
-    blocked: [...genuine, registration, observation, rejected],
+    retry: retryHistory,
+    blocked: [...retryHistory, rejected],
+    "journal-error": [...retryHistory, mistakenConfirmation],
   };
-  const probe = step === "retry" || step === "blocked";
-  const candidate = probe ? makeEvent(20, "2026-01-13T15:30:00Z", { deviceId: reminted.deviceId }) : makeEvent(20, MONDAY);
+  const probe = step === "retry" || step === "blocked" || step === "journal-error";
+  const candidate = probe
+    ? makeEvent(20, "2026-01-13T15:30:00Z", { deviceId: reminted.deviceId })
+    : makeEvent(20, MONDAY);
   return { version: 1, history: historyByStep[step], candidate, policy: {}, extraSignals: [] };
 }
 

@@ -33,8 +33,9 @@ test("Fragment Kit share URLs and JSON preserve custom data, policies, and signa
   assert.equal(evaluateScenario(readScenarioLink(url)).result.level, "unusual");
 });
 
-test("walkthrough learns genuine attempts and keeps a reissued retry out of the baseline", () => {
-  const steps = walkthroughSteps.map(({ id }) => evaluateScenario(walkthroughScenario(id)));
+test("walkthrough learns genuine attempts and blocks a reissued retry with its original journal row", () => {
+  const steps = ["cold", "observe", "confirm", "warm", "retry", "blocked"]
+    .map(id => evaluateScenario(walkthroughScenario(id)));
   assert.deepEqual(steps.map(({ result, summary }) => [
     result.level, summary?.baseline.length ?? 0, summary?.recent.length ?? 0,
   ]), [
@@ -63,11 +64,30 @@ test("walkthrough learns genuine attempts and keeps a reissued retry out of the 
 
   rejected.evidence = { ...rejected.evidence, sequence: before.summary.evidenceThrough + 1 };
   assert.deepEqual(evaluateScenario(scenario), before);
+});
 
-  // A separate genuine attempt with an independent, matching observation could teach on this day.
-  const genuine = walkthroughScenario("blocked");
-  genuine.history.at(-1).evidence = { sequence: before.summary.evidenceThrough + 1, event: reissued };
-  assert.equal(evaluateScenario(genuine).summary.baseline.length, 6);
+test("a fresh matching journal row teaches the baseline when the journal misclassifies the retry as new", () => {
+  const blocked = walkthroughScenario("blocked");
+  const link = shareScenario(walkthroughDocument("journal-error"), siteUrl);
+  const mistaken = walkthroughScenario(readScenarioLink(link).walkthrough);
+  const before = evaluateScenario(blocked);
+  const after = evaluateScenario(mistaken);
+  const reissued = mistaken.history.at(-2);
+  const { evidence, ...confirmation } = mistaken.history.at(-1);
+
+  assert.deepEqual(mistaken.history.slice(0, -1), blocked.history.slice(0, -1));
+  assert.deepEqual({ ...confirmation, evidence: blocked.history.at(-1).evidence }, blocked.history.at(-1));
+  assert.deepEqual(mistaken.candidate, blocked.candidate);
+  assert.deepEqual(evidence.event, reissued);
+  assert.ok(evidence.sequence > before.summary.evidenceThrough);
+  assert.equal(after.summary.evidenceThrough, evidence.sequence);
+  assert.deepEqual(after.summary.recent, before.summary.recent);
+  assert.deepEqual(after.summary.pendingOperations, []);
+  assert.deepEqual(after.summary.baseline, [...before.summary.baseline, before.summary.recent.at(-1)]);
+  assert.equal(after.summary.baseline.at(-1).deviceId, mistaken.candidate.deviceId);
+  assert.equal(before.result.level, "unusual");
+  assert.ok(before.result.reasons.some(reason => reason.code === "first_device"));
+  assert.deepEqual(after.result, { level: "ordinary", reasons: [] });
 });
 
 test("Fragment Kit links, files, and drafts preserve compact walkthrough steps", () => {

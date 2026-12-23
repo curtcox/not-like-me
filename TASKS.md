@@ -89,3 +89,9 @@
 - [x] Verify library results and Fragment Kit links, drafts, and JSON in local tests ^walkthrough-verify after:walkthrough-build
 - [x] Verify the walkthrough on GitHub Pages ^walkthrough-deploy after:walkthrough-verify
   Verified all six steps, fresh-browser Fragment Kit links, draft and JSON restore, and mobile layout on the published site.
+
+## Walkthrough journal trust boundary
+
+- [x] Show how a fresh, matching journal row can teach the baseline for a stale retry ^walkthrough-journal-error
+- [x] Verify the regression and step sharing locally ^walkthrough-journal-test after:walkthrough-journal-error
+- [/] Verify the shareable step on GitHub Pages ^walkthrough-journal-verify after:walkthrough-journal-test
