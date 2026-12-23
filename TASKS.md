@@ -108,4 +108,5 @@
 
 - [x] Compare the same retry with its original sequence and a fresh sequence from the trusted store ^walkthrough-request-store-error
 - [x] Test the baseline outcomes and Fragment Kit link locally ^walkthrough-request-store-test after:walkthrough-request-store-error
-- [/] Verify the shareable step on GitHub Pages ^walkthrough-request-store-verify after:walkthrough-request-store-test
+- [x] Verify the shareable step on GitHub Pages ^walkthrough-request-store-verify after:walkthrough-request-store-test
+  Verified the comparison, fresh-browser Fragment Kit link, draft and JSON restore, and mobile layout.
