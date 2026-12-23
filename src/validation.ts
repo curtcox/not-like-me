@@ -1,4 +1,5 @@
-import type { CurrentSummary, Event, ExtraSignal, HistoryEntry, Summary, Withdrawal } from "./types.js";
+import type { CurrentSummary, Event, ExtraSignal, HistoryEntry, PreviousSummary, Summary, Withdrawal } from "./types.js";
+import { mayContainId, WITHDRAWN_ID_WORDS } from "./withdrawn-ids.js";
 
 export const HOUR = 3_600_000;
 export const DAY = 24 * HOUR;
@@ -116,7 +117,7 @@ export function matchesWithdrawal(withdrawal: Withdrawal, event: PreparedEvent):
     && event.hour === original.hour && event.weekday === original.weekday;
 }
 
-function validateWithdrawals(summary: CurrentSummary): void {
+function validateWithdrawals(summary: CurrentSummary | PreviousSummary): void {
   check(Array.isArray(summary.withdrawals) && summary.withdrawals.length <= WITHDRAWAL_LIMIT, "withdrawal count");
   const ids = new Set<string>();
   const anonymous: Withdrawal[] = [];
@@ -131,6 +132,7 @@ function validateWithdrawals(summary: CurrentSummary): void {
       fields(withdrawal, ["at", "id"], "withdrawal fields");
       token(withdrawal.id, "withdrawn ID");
       check(!ids.has(withdrawal.id), "duplicate withdrawn ID");
+      if (summary.version === 3) check(mayContainId(summary.withdrawnIds, withdrawal.id), "withdrawn ID filter coverage");
       ids.add(withdrawal.id);
     } else {
       check("event" in withdrawal, "withdrawal selector");
@@ -152,10 +154,11 @@ function validateWithdrawals(summary: CurrentSummary): void {
 export function validateSummary(summary: Summary | undefined): void {
   if (summary === undefined) return;
   record(summary as unknown, "summary");
-  check(summary.version === 1 || summary.version === 2, "summary version");
+  check(summary.version === 1 || summary.version === 2 || summary.version === 3, "summary version");
   const commonFields = ["version", "through", "baseline", "recent"];
-  fields(summary, summary.version === 1 ? commonFields : [...commonFields, "withdrawals", "recentTruncatedThrough"],
-    "summary fields");
+  if (summary.version !== 1) commonFields.push("withdrawals", "recentTruncatedThrough");
+  if (summary.version === 3) commonFields.push("withdrawnIds", "anonymousWithdrawalOverflow");
+  fields(summary, commonFields, "summary fields");
   integer(summary.through, -MAX_TIME, MAX_TIME, "summary watermark");
   check(Array.isArray(summary.baseline) && summary.baseline.length <= BASELINE_DAYS * DAILY_SAMPLES, "baseline size");
   check(Array.isArray(summary.recent) && summary.recent.length <= RECENT_LIMIT, "recent size");
@@ -184,7 +187,15 @@ export function validateSummary(summary: Summary | undefined): void {
       && summary.through - entry.time <= RECENT_DAYS * DAY, "recent entry");
     priorTime = entry.time;
   }
-  if (summary.version === 2) {
+  if (summary.version === 3) {
+    check(summary.anonymousWithdrawalOverflow === undefined || summary.anonymousWithdrawalOverflow === true,
+      "anonymous withdrawal overflow");
+    if (summary.withdrawnIds !== undefined) {
+      check(Array.isArray(summary.withdrawnIds) && summary.withdrawnIds.length === WITHDRAWN_ID_WORDS, "withdrawn ID filter size");
+      for (const word of summary.withdrawnIds) integer(word, 0, 0xffffffff, "withdrawn ID filter word");
+    }
+  }
+  if (summary.version !== 1) {
     if (summary.recentTruncatedThrough !== undefined) {
       integer(summary.recentTruncatedThrough, Math.max(-MAX_TIME, summary.through - DAY),
         summary.recent[0]?.time ?? summary.through, "recent truncation time");

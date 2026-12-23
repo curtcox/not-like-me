@@ -1,4 +1,4 @@
-import { currentHistory, isRepeated, isWithdrawn, learn, requireChronology, withdraw } from "./history.js";
+import { currentHistory, isRepeated, isWithdrawn, learn, possiblyWithdrawn, requireChronology, withdraw } from "./history.js";
 import { resolvePolicy } from "./policy.js";
 import { score } from "./scoring.js";
 import type { Assessment, CurrentSummary, Event, ExtraSignal, Policy, ReplayReport, Summary } from "./types.js";
@@ -6,7 +6,7 @@ import { check, prepare, validateSignals, validateSummary } from "./validation.j
 
 export type {
   Assessment, CurrentSummary, Event, Expectations, ExtraSignal, HistoryEntry, LegacySummary, Level, Outcome,
-  Policy, Reason, ReplayReport, Summary, WeightedReasonCode, Withdrawal,
+  Policy, PreviousSummary, Reason, ReplayReport, Summary, WeightedReasonCode, Withdrawal,
 } from "./types.js";
 
 /** Return a new bounded summary. Use undefined before the first event. */
@@ -31,7 +31,7 @@ export function assess(
   const resolved = resolvePolicy(policy);
   validateSignals(extraSignals);
   const candidate = isWithdrawn(summary, prepared) ? { ...prepared, outcome: "disputed" as const } : prepared;
-  return score(candidate, currentHistory(summary, prepared.time), resolved, extraSignals);
+  return score(candidate, currentHistory(summary, prepared.time), resolved, extraSignals, possiblyWithdrawn(summary, prepared));
 }
 
 /** Withdraw matching retained evidence without advancing the summary's watermark. */

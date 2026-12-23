@@ -220,7 +220,7 @@ test("invalid events, policies, signals, chronology, and corrupt summaries throw
     assert.throws(() => assess(candidate, summary, {}, [{ code: "extra:test", text: "Test signal.", weight }]));
   }
   for (const bad of [
-    null, { ...summary, version: 3 }, { ...summary, through: NaN }, { ...summary, recent: Array(129).fill(summary.recent[0]) },
+    null, { ...summary, version: 4 }, { ...summary, through: NaN }, { ...summary, recent: Array(129).fill(summary.recent[0]) },
     { ...summary, baseline: [{ ...summary.baseline[0], outcome: "refused" }] },
     { ...summary, baseline: [summary.baseline[0], summary.baseline[0]] },
     { ...summary, recent: [{ ...summary.recent[0], hour: 24 }] },
@@ -359,7 +359,7 @@ test("version 1 summaries remain usable and a full legacy ledger is treated cons
   const candidate = event(START + 7 * DAY);
   assert.deepEqual(assess(candidate, legacy, {}), assess(candidate, current, {}));
   const migrated = summarize(legacy, candidate);
-  assert.equal(migrated.version, 2);
+  assert.equal(migrated.version, 3);
   assert.deepEqual(migrated.withdrawals, []);
   const recentEntry = summarize(undefined, event(candidate.time, {
     action: "example:report:refresh",
@@ -378,4 +378,75 @@ test("withdrawal records are bounded and expire with the baseline horizon", () =
   assert.deepEqual(summary.withdrawals[0], { at: time, id: "event-birch-2" });
   assert.deepEqual(summary.withdrawals.at(-1), { at: time, id: "event-birch-129" });
   assert.deepEqual(summarize(summary, event(time + 60 * DAY)).withdrawals, []);
+});
+
+test("a retimestamped retry cannot teach the baseline after its exact withdrawal expires", () => {
+  const time = START + 7 * DAY;
+  const original = event(time, { action: DELETE, id: "event-celadon" });
+  const withdrawn = summarize(regularHistory(), { ...original, outcome: "disputed" });
+  const keeper = event(time + 60 * DAY);
+  const expired = summarize(withdrawn, keeper);
+  assert.deepEqual(expired.withdrawals, []);
+  const retry = { ...original, time: keeper.time };
+  const loaded = JSON.parse(JSON.stringify(expired));
+  assert.deepEqual(summarize(loaded, retry), loaded);
+  assert.ok(codes(assess(retry, loaded, { minHistoryDays: 1 })).includes("possible_disputed_event"));
+  assert.ok(summarize(loaded, { ...retry, id: "event-unrelated" }).baseline.some(entry => entry.action === DELETE));
+  assert.deepEqual(replay([{ ...original, outcome: "disputed" }, keeper, retry], { minHistoryDays: 1 }), {
+    levels: { ordinary: 0, unusual: 1, alarming: 0 },
+    reasons: { not_enough_history: 1 },
+  });
+});
+
+test("an evicted ID withdrawal blocks a retry at the same timestamp", () => {
+  const time = START + 7 * DAY;
+  const original = event(time, { action: DELETE, id: "event-evicted-indigo" });
+  const withdrawn = removeDisputed(summarize(regularHistory(), original), original);
+  const others = Array.from({ length: 128 }, (_, index) =>
+    event(time, { id: `event-indigo-${index}`, outcome: "disputed" }));
+  const evicted = learn(others, withdrawn);
+  assert.ok(evicted.withdrawals.every(withdrawal => withdrawal.id !== original.id));
+  assert.deepEqual(summarize(evicted, original), evicted);
+  assert.deepEqual(codes(assess(original, evicted, {})), ["possible_disputed_event"]);
+});
+
+test("eviction of an ID-less withdrawal closes the timestamp to ID-less retries", () => {
+  const time = START + 7 * DAY;
+  const original = event(time, { action: DELETE });
+  const withdrawn = removeDisputed(summarize(regularHistory(), original), original);
+  const others = Array.from({ length: 128 }, (_, index) =>
+    event(time, { id: `event-mint-${index}`, outcome: "disputed" }));
+  const evicted = learn(others, withdrawn);
+  assert.ok(evicted.withdrawals.every(withdrawal => "id" in withdrawal));
+  assert.deepEqual(summarize(evicted, original), evicted);
+  assert.deepEqual(codes(assess(original, evicted, {})), ["possible_disputed_event"]);
+  const later = { ...original, time: time + 1 };
+  assert.ok(summarize(evicted, later).baseline.some(entry => entry.action === DELETE));
+  assert.throws(() => summarize(summarize(evicted, later), original), /chronology/);
+});
+
+test("migration remembers a version 2 withdrawal even when its exact record expires on the first write", () => {
+  const time = START + 7 * DAY;
+  const original = event(time, { action: DELETE, id: "event-pewter" });
+  const legacy = {
+    version: 2, through: time, baseline: [], recent: [],
+    withdrawals: [{ at: time, id: original.id }],
+  };
+  const later = event(time + 60 * DAY);
+  const migrated = summarize(legacy, later);
+  assert.equal(migrated.version, 3);
+  assert.deepEqual(migrated.withdrawals, []);
+  assert.equal(migrated.withdrawnIds.length, 512);
+  assert.deepEqual(summarize(migrated, { ...original, time: later.time }), migrated);
+  assert.throws(() => summarize({ ...migrated, withdrawnIds: [1] }, later), /withdrawn ID filter size/);
+  assert.throws(() => summarize({ ...migrated, withdrawnIds: Array(512).fill(-1) }, later), /withdrawn ID filter word/);
+});
+
+test("a saturated withdrawal filter reports possible matches without learning from them", () => {
+  const summary = { ...regularHistory(), withdrawnIds: Array(512).fill(0xffffffff) };
+  const candidate = event(START + 7 * DAY, { id: "event-new-heather" });
+  const result = assess(candidate, summary, {});
+  assert.equal(result.level, "unusual");
+  assert.deepEqual(codes(result), ["possible_disputed_event"]);
+  assert.deepEqual(summarize(summary, candidate), summary);
 });

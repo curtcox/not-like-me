@@ -12,7 +12,7 @@ export interface Event {
   readonly place?: string;
   readonly outcome: Outcome;
   readonly tags?: readonly string[];
-  /** Caller-assigned identifier for withdrawing a specific event. */
+  /** Stable caller-assigned identifier. Reuse it for retries of the same event. */
   readonly id?: string;
 }
 
@@ -44,14 +44,25 @@ export type Withdrawal = { readonly at: number } & (
   | { readonly event: Omit<HistoryEntry, "id" | "outcome"> }
 );
 
-export interface CurrentSummary extends SummaryHistory {
-  readonly version: 2;
+interface WithdrawalHistory extends SummaryHistory {
   readonly withdrawals: readonly Withdrawal[];
   readonly recentTruncatedThrough?: number;
 }
 
+export interface PreviousSummary extends WithdrawalHistory {
+  readonly version: 2;
+}
+
+export interface CurrentSummary extends WithdrawalHistory {
+  readonly version: 3;
+  /** Fixed-size membership filter for withdrawn IDs. */
+  readonly withdrawnIds?: readonly number[];
+  /** Capacity evicted an ID-less withdrawal at the current watermark. */
+  readonly anonymousWithdrawalOverflow?: true;
+}
+
 /** Versioned JSON data owned by the caller. Pass it back without editing its fields. */
-export type Summary = LegacySummary | CurrentSummary;
+export type Summary = LegacySummary | PreviousSummary | CurrentSummary;
 
 export type WeightedReasonCode =
   | "first_action"

@@ -13,3 +13,9 @@
 - [x] Close replay and recent-ledger poisoning gaps ^hardening after:review
 - [x] Document the bounds and test legacy summaries and dispute replay ^regression after:hardening
 - [x] Verify locally and push the review fixes to main ^review-delivery after:regression
+
+## Withdrawal retention
+
+- [x] Reproduce stale retries after withdrawal expiry and eviction ^withdrawal-repro
+- [x] Keep stale retries out of the baseline after exact records are dropped ^withdrawal-fix after:withdrawal-repro
+- [x] Verify locally and push the fix to main ^withdrawal-delivery after:withdrawal-fix
